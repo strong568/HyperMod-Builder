@@ -1,4 +1,4 @@
-name: HyperMod_Fastboot_Corepatch
+name: HyperMod_Fastboot_Corepatch (dsv)
 
 on:
   workflow_dispatch:
@@ -89,9 +89,9 @@ jobs:
         run: |
           sudo bash "$GITHUB_WORKSPACE"/Builder/scripts/patch.sh "${{ env.device }}" "$GITHUB_WORKSPACE" "${{ github.event.inputs.core }}"
 
-      - name: Patch Boot
-        run: |
-          sudo bash "$GITHUB_WORKSPACE"/Builder/scripts/patchBOOT.sh "${{ env.device }}" "$GITHUB_WORKSPACE"
+#      - name: Patch Boot
+#        run: |
+#          sudo bash "$GITHUB_WORKSPACE"/Builder/scripts/patchBOOT.sh "${{ env.device }}" "$GITHUB_WORKSPACE"
 
       - name: Repack
         run: |
@@ -114,28 +114,49 @@ jobs:
       - name: release split & info
         run: |
           set -e
-          rm -rf "$GITHUB_WORKSPACE/GithubRelease"
-          mkdir -p "$GITHUB_WORKSPACE/GithubRelease"
+          sudo rm -rf "$GITHUB_WORKSPACE/GithubRelease" "$GITHUB_WORKSPACE/boot_pkg"
+          mkdir -p "$GITHUB_WORKSPACE/GithubRelease" "$GITHUB_WORKSPACE/boot_pkg"
           zip_name="${{ env.device }}${{ env.version }}-HyperMod-fastboot.zip"
           dst_zip="${{ github.workspace }}/zip/$zip_name"
+          boot_zip_name="${{ env.device }}_${{ env.version }}_boot_dtbo_vendor_boot.zip"
           split_note=""
+          boot_note=""
 
           if [ -f "$dst_zip" ]; then
-            unzip -j -o "$dst_zip" "images/boot.img" -d "$GITHUB_WORKSPACE/GithubRelease" 2>/dev/null || true
-            unzip -j -o "$dst_zip" "images/magisk_boot.img" -d "$GITHUB_WORKSPACE/GithubRelease" 2>/dev/null || true
+            # Trích xuất boot.img, dtbo.img, vendor_boot.img và nén thành 1 file zip riêng
+            found_imgs=()
+            for img in boot.img dtbo.img vendor_boot.img; do
+              if unzip -j -o "$dst_zip" "images/$img" -d "$GITHUB_WORKSPACE/boot_pkg" 2>/dev/null; then
+                found_imgs+=("$img")
+              elif [ -f "$GITHUB_WORKSPACE/${{ env.device }}/images/$img" ]; then
+                sudo cp -f "$GITHUB_WORKSPACE/${{ env.device }}/images/$img" "$GITHUB_WORKSPACE/boot_pkg/"
+                found_imgs+=("$img")
+              else
+                echo "[WARN] Không tìm thấy $img"
+              fi
+            done
+
+            if [ "${#found_imgs[@]}" -gt 0 ]; then
+              7z a -tzip -mx=5 "$GITHUB_WORKSPACE/GithubRelease/$boot_zip_name" "$GITHUB_WORKSPACE/boot_pkg/"*.img
+              boot_note="\`$boot_zip_name\` (gồm: ${found_imgs[*]})"
+            else
+              boot_note="Không tìm thấy boot.img / dtbo.img / vendor_boot.img"
+            fi
+            sudo rm -rf "$GITHUB_WORKSPACE/boot_pkg"
 
             zip_size_mb=$(du -m "$dst_zip" | cut -f1)
             if [ "$zip_size_mb" -le 1500 ]; then
-              cp -f "$dst_zip" "$GITHUB_WORKSPACE/GithubRelease/"
+              sudo cp -f "$dst_zip" "$GITHUB_WORKSPACE/GithubRelease/"
               split_note="Tải trực tiếp file \`$zip_name\` trong mục Assets bên dưới."
             else
               echo "[INFO] File ZIP (${zip_size_mb}MB) > 1500MB, đang chia nhỏ mỗi phần 1500MB..."
-              split -b 1500M --numeric-suffixes=1 -a 3 "$dst_zip" "$GITHUB_WORKSPACE/GithubRelease/${zip_name}."
-              rm -f "$dst_zip"
+              sudo split -b 1500M --numeric-suffixes=1 -a 3 "$dst_zip" "$GITHUB_WORKSPACE/GithubRelease/${zip_name}."
+              sudo rm -f "$dst_zip"
               split_note="File được chia thành nhiều phần 1.5GB (\`${zip_name}.001\`, \`.002\`, ...). Tải đủ tất cả các phần vào cùng thư mục rồi giải nén từ file \`.001\` bằng 7-Zip / ZArchiver / MT Manager (hoặc ghép lại: \`cat ${zip_name}.* > ${zip_name}\`)."
             fi
           fi
 
+          sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE/GithubRelease"
           ls -lh "$GITHUB_WORKSPACE/GithubRelease"
 
           cd "$GITHUB_WORKSPACE"
@@ -156,6 +177,7 @@ jobs:
             echo "## Download Link"
             echo ""
             echo "- Gofile: [Download Fastboot ZIP]($dl_link)"
+            echo "- Boot / DTBO / Vendor Boot: $boot_note"
             echo "- GitHub Release: $split_note"
           } > new_changelog.md
 
@@ -170,3 +192,4 @@ jobs:
           allowUpdates: true
           replacesArtifacts: true
           makeLatest: true
+          
