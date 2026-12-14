@@ -1,4 +1,4 @@
-name: HyperMod_Fastboot_Corepatch
+name: HyperMod_Fastboot_Corepatch yes
 
 on:
   workflow_dispatch:
@@ -37,9 +37,9 @@ jobs:
       - name: maximizeYourBuildEnvironment
         uses: easimon/maximize-build-space@master
         with:
-          swap-size-mb: 8192
-          root-reserve-mb: 4096
-          temp-reserve-mb: 4096
+          swap-size-mb: 2048
+          root-reserve-mb: 1024
+          temp-reserve-mb: 512
           remove-dotnet: 'true'
           remove-android: 'true'
           remove-haskell: 'true'
@@ -51,78 +51,95 @@ jobs:
         run: |
           git config user.email "jefinojacob9488@gmail.com"
           git config user.name "Jefino9488"
-        shell: bash
 
       - name: prepareTheRequiredEnvironment
         run: |
-          # Extract device name from the URL
+          set -e
           URL="${{ github.event.inputs.URL }}"
           device_name=$(basename "$URL" | cut -d'_' -f2 | cut -d'.' -f2)
-          echo "version=$(echo ${{ github.event.inputs.URL }} | cut -d'/' -f4)" >> $GITHUB_ENV
-          echo "device=$device_name" >> $GITHUB_ENV
-          echo "Device name: $device_name"
+          version_val=$(echo "$URL" | cut -d'/' -f4)
+          echo "version=$version_val" >> "$GITHUB_ENV"
+          echo "device=$device_name" >> "$GITHUB_ENV"
+          echo "Device name: $device_name | Version: $version_val"
 
-          echo "version=$(echo ${{ github.event.inputs.URL }} | cut -d"/" -f4)" >> $GITHUB_ENV
-          sudo apt install software-properties-common
-          sudo add-apt-repository universe
-          sudo apt update
-          sudo apt-get install python3 aria2 p7zip-full zstd dos2unix e2fsprogs android-sdk-libsparse-utils
-
-      # - name: Clone smali repository
-      #   run: git clone --depth=1 https://github.com/JesusFreke/smali.git
-
-      # - name: Build smali and baksmali
-      #   run: |
-      #     ls
-      #     cd smali
-      #     ./gradlew build
+          sudo apt-get update -y
+          sudo apt-get install -y software-properties-common
+          sudo add-apt-repository -y universe
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends \
+            python3 aria2 p7zip-full zstd dos2unix e2fsprogs android-sdk-libsparse-utils jq curl unzip
 
       - name: Download & Unpack
         run: |
-          sudo bash "$GITHUB_WORKSPACE"/Builder/scripts/unpack.sh ${{ github.event.inputs.URL }} ${{ env.device }} $GITHUB_WORKSPACE
+          sudo bash "$GITHUB_WORKSPACE"/Builder/scripts/unpack.sh "${{ github.event.inputs.URL }}" "${{ env.device }}" "$GITHUB_WORKSPACE"
 
       - name: Modify Product
         run: |
-          sudo bash "$GITHUB_WORKSPACE"/Builder/scripts/product.sh ${{ env.device }} $GITHUB_WORKSPACE ${{ github.event.inputs.region }}
-
-#      - name: Modify System
-#        run: |
-#          sudo bash "$GITHUB_WORKSPACE"/Builder/scripts/system.sh ${{ env.device }} $GITHUB_WORKSPACE
+          sudo bash "$GITHUB_WORKSPACE"/Builder/scripts/product.sh "${{ env.device }}" "$GITHUB_WORKSPACE" "${{ github.event.inputs.region }}"
 
       - name: Modify System_ext
         run: |
-          sudo bash "$GITHUB_WORKSPACE"/Builder/scripts/system_ext.sh ${{ env.device }} $GITHUB_WORKSPACE
+          sudo bash "$GITHUB_WORKSPACE"/Builder/scripts/system_ext.sh "${{ env.device }}" "$GITHUB_WORKSPACE"
 
       - name: Modify Vendor
         run: |
-          sudo bash "$GITHUB_WORKSPACE"/Builder/scripts/vendor.sh ${{ env.device }} $GITHUB_WORKSPACE ${{ github.event.inputs.ext4 }}
+          sudo bash "$GITHUB_WORKSPACE"/Builder/scripts/vendor.sh "${{ env.device }}" "$GITHUB_WORKSPACE" "${{ github.event.inputs.ext4 }}"
 
       - name: Patch Framework
         run: |
-           sudo bash "$GITHUB_WORKSPACE"/Builder/scripts/patch.sh ${{ env.device }} $GITHUB_WORKSPACE ${{ github.event.inputs.core }}
+          sudo bash "$GITHUB_WORKSPACE"/Builder/scripts/patch.sh "${{ env.device }}" "$GITHUB_WORKSPACE" "${{ github.event.inputs.core }}"
 
       - name: Patch Boot
         run: |
-          sudo bash "$GITHUB_WORKSPACE"/Builder/scripts/patchBOOT.sh ${{ env.device }} $GITHUB_WORKSPACE
+          sudo bash "$GITHUB_WORKSPACE"/Builder/scripts/patchBOOT.sh "${{ env.device }}" "$GITHUB_WORKSPACE"
 
       - name: Repack
         run: |
-          sudo bash "$GITHUB_WORKSPACE"/Builder/scripts/repack.sh ${{ env.device }} $GITHUB_WORKSPACE ${{ github.event.inputs.ext4 }}
+          sudo bash "$GITHUB_WORKSPACE"/Builder/scripts/repack.sh "${{ env.device }}" "$GITHUB_WORKSPACE" "${{ github.event.inputs.ext4 }}"
 
       - name: gofile upload
         run: |
-          sudo mv ${{ github.workspace }}/zip/${{ env.device }}_fastboot.zip ${{ github.workspace }}/zip/${{ env.device }}${{ env.version }}-HyperMod-fastboot.zip
-          sudo bash "$GITHUB_WORKSPACE"/Builder/scripts/upload.sh ${{ github.workspace }}/zip/${{ env.device }}${{ env.version }}-HyperMod-fastboot.zip $GITHUB_ENV
+          set -e
+          src_zip="${{ github.workspace }}/zip/${{ env.device }}_fastboot.zip"
+          dst_zip="${{ github.workspace }}/zip/${{ env.device }}${{ env.version }}-HyperMod-fastboot.zip"
+          if [ ! -f "$src_zip" ]; then
+            echo "[ERROR] Không tìm thấy file zip đầu ra: $src_zip"
+            ls -la "${{ github.workspace }}/zip" 2>/dev/null || true
+            exit 1
+          fi
+          sudo mv -f "$src_zip" "$dst_zip"
+          sudo chmod +x "$GITHUB_WORKSPACE/Builder/scripts/upload.sh"
+          sudo bash "$GITHUB_WORKSPACE/Builder/scripts/upload.sh" "$dst_zip" "$GITHUB_ENV"
 
       - name: release split & info
         run: |
+          set -e
           mkdir -p "$GITHUB_WORKSPACE/GithubRelease"
-          unzip -j "$GITHUB_WORKSPACE/zip/${{ env.device }}${{ env.version }}-HyperMod-fastboot.zip" "images/boot.img" "images/magisk_boot.img" -d "$GITHUB_WORKSPACE/GithubRelease"
+          dst_zip="${{ github.workspace }}/zip/${{ env.device }}${{ env.version }}-HyperMod-fastboot.zip"
+          if [ -f "$dst_zip" ]; then
+            unzip -j -o "$dst_zip" "images/boot.img" -d "$GITHUB_WORKSPACE/GithubRelease" 2>/dev/null || true
+            unzip -j -o "$dst_zip" "images/magisk_boot.img" -d "$GITHUB_WORKSPACE/GithubRelease" 2>/dev/null || true
+          fi
+
           cd "$GITHUB_WORKSPACE"
-          touch new_changelog.md
-          echo -e "# [HyperMod v1.0.0](https://github.com/Jefino9488/HyperMod-Builder/blob/master/changelog.md)\n\n" >> new_changelog.md
-          echo -e "##   TEST Build INFO\n\n- Device: ${{ env.device }}\n- Version: ${{ env.version }}\n- Region: ${{ github.event.inputs.region }}\n- Core Patch: ${{ github.event.inputs.core }}\n- Build: $([[ '${{ github.event.inputs.ext4 }}' == 'true' ]] && echo 'ext4 RW' || echo 'erofs')" >> new_changelog.md
-          echo -e "\n\n## Download Link\n\n- [Download Fastboot ZIP](${{ env.DOWNLOAD_LINK }})" >> new_changelog.md
+          build_mode=$([[ "${{ github.event.inputs.ext4 }}" == "true" ]] && echo "ext4 RW" || echo "erofs")
+          dl_link="${DOWNLOAD_LINK:-Không có link}"
+
+          cat <<EOF > new_changelog.md
+# [HyperMod v1.0.0](https://github.com/Jefino9488/HyperMod-Builder/blob/master/changelog.md)
+
+## TEST Build INFO
+
+- Device: ${{ env.device }}
+- Version: ${{ env.version }}
+- Region: ${{ github.event.inputs.region }}
+- Core Patch: ${{ github.event.inputs.core }}
+- Build: $build_mode
+
+## Download Link
+
+- [Download Fastboot ZIP]($dl_link)
+EOF
 
       - name: Upload Release
         uses: ncipollo/release-action@v1
@@ -134,10 +151,4 @@ jobs:
           bodyFile: ${{ github.workspace }}/new_changelog.md
           allowUpdates: true
           makeLatest: true
-
-      - name: Notify via Telegram
-        run: |
-          curl -s -X POST https://api.telegram.org/bot${{ secrets.TELEGRAM_BOT_TOKEN }}/sendMessage \
-          -d chat_id=${{ secrets.TELEGRAM_CHAT_ID }} \
-          -d parse_mode="MarkdownV2" \
-          -d text="*Test Build*%0A%0A*Device:* \`${{ env.device }}\`%0A*Version:* \`${{ env.version }}\`%0A*Region:* \`${{ github.event.inputs.region }}\`%0A*Core Patch:* \`${{ github.event.inputs.core }}\`%0A*Build:* \`$([[ '${{ github.event.inputs.ext4 }}' == 'true' ]] && echo 'ext4 RW' || echo 'erofs')\`%0A%0A[Download Fastboot ZIP](${{ env.DOWNLOAD_LINK }})"
+          
