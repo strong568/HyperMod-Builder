@@ -114,18 +114,29 @@ jobs:
       - name: release split & info
         run: |
           set -e
+          rm -rf "$GITHUB_WORKSPACE/GithubRelease"
           mkdir -p "$GITHUB_WORKSPACE/GithubRelease"
-          dst_zip="${{ github.workspace }}/zip/${{ env.device }}${{ env.version }}-HyperMod-fastboot.zip"
+          zip_name="${{ env.device }}${{ env.version }}-HyperMod-fastboot.zip"
+          dst_zip="${{ github.workspace }}/zip/$zip_name"
+          split_note=""
+
           if [ -f "$dst_zip" ]; then
             unzip -j -o "$dst_zip" "images/boot.img" -d "$GITHUB_WORKSPACE/GithubRelease" 2>/dev/null || true
             unzip -j -o "$dst_zip" "images/magisk_boot.img" -d "$GITHUB_WORKSPACE/GithubRelease" 2>/dev/null || true
+
             zip_size_mb=$(du -m "$dst_zip" | cut -f1)
-            if [ "$zip_size_mb" -lt 2000 ]; then
+            if [ "$zip_size_mb" -le 1500 ]; then
               cp -f "$dst_zip" "$GITHUB_WORKSPACE/GithubRelease/"
+              split_note="Tải trực tiếp file \`$zip_name\` trong mục Assets bên dưới."
             else
-              echo "[INFO] File ZIP (${zip_size_mb}MB) vượt giới hạn 2GB của GitHub Release, chỉ upload qua Gofile."
+              echo "[INFO] File ZIP (${zip_size_mb}MB) > 1500MB, đang chia nhỏ mỗi phần 1500MB..."
+              split -b 1500M --numeric-suffixes=1 -a 3 "$dst_zip" "$GITHUB_WORKSPACE/GithubRelease/${zip_name}."
+              rm -f "$dst_zip"
+              split_note="File được chia thành nhiều phần 1.5GB (\`${zip_name}.001\`, \`.002\`, ...). Tải đủ tất cả các phần vào cùng thư mục rồi giải nén từ file \`.001\` bằng 7-Zip / ZArchiver / MT Manager (hoặc ghép lại: \`cat ${zip_name}.* > ${zip_name}\`)."
             fi
           fi
+
+          ls -lh "$GITHUB_WORKSPACE/GithubRelease"
 
           cd "$GITHUB_WORKSPACE"
           build_mode=$([[ "${{ github.event.inputs.ext4 }}" == "true" ]] && echo "ext4 RW" || echo "erofs")
@@ -144,7 +155,8 @@ jobs:
             echo ""
             echo "## Download Link"
             echo ""
-            echo "- [Download Fastboot ZIP]($dl_link)"
+            echo "- Gofile: [Download Fastboot ZIP]($dl_link)"
+            echo "- GitHub Release: $split_note"
           } > new_changelog.md
 
       - name: Upload Release
@@ -156,4 +168,5 @@ jobs:
           tag: ${{ env.device }}_${{ env.version }}
           bodyFile: ${{ github.workspace }}/new_changelog.md
           allowUpdates: true
+          replacesArtifacts: true
           makeLatest: true
