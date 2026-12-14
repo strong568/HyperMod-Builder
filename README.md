@@ -1,3 +1,5 @@
+HyperOS 1.0 - Android 14
+
 # HyperMod-`builder` [![HyperMod_Fastboot](https://github.com/Jefino9488/HyperMod-Builder/actions/workflows/Hyper_Builder.yml/badge.svg)](https://github.com/Jefino9488/HyperMod-Builder/actions/workflows/Hyper_Builder.yml)
 
 
