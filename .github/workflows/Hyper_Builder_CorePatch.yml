@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       URL:
-        description: 'Official recovery ROM'
+        description: 'Official recovery HyperOS 1.0 android 14 ROM'
         required: true
         type: string
       region:
@@ -123,7 +123,6 @@ jobs:
           boot_note=""
 
           if [ -f "$dst_zip" ]; then
-            # Trích xuất boot.img, dtbo.img, vendor_boot.img và nén thành 1 file zip riêng
             found_imgs=()
             for img in boot.img dtbo.img vendor_boot.img; do
               if unzip -j -o "$dst_zip" "images/$img" -d "$GITHUB_WORKSPACE/boot_pkg" 2>/dev/null; then
@@ -157,6 +156,7 @@ jobs:
           fi
 
           sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE/GithubRelease"
+          echo "=== Danh sách file chuẩn bị upload ==="
           ls -lh "$GITHUB_WORKSPACE/GithubRelease"
 
           cd "$GITHUB_WORKSPACE"
@@ -166,7 +166,7 @@ jobs:
           {
             echo "# [HyperMod v1.0.0](https://github.com/Jefino9488/HyperMod-Builder/blob/master/changelog.md)"
             echo ""
-            echo "## TEST Build INFO"
+            echo "## Build INFO"
             echo ""
             echo "- Device: ${{ env.device }}"
             echo "- Version: ${{ env.version }}"
@@ -181,15 +181,44 @@ jobs:
             echo "- GitHub Release: $split_note"
           } > new_changelog.md
 
-      - name: Upload Release
-        uses: ncipollo/release-action@v1
-        with:
-          artifacts: ${{ github.workspace }}/GithubRelease/*
-          token: ${{ secrets.GITHUB_TOKEN }}
-          name: ${{ env.device }}_HyperMod
-          tag: ${{ env.device }}_${{ env.version }}
-          bodyFile: ${{ github.workspace }}/new_changelog.md
-          allowUpdates: true
-          replacesArtifacts: true
-          makeLatest: true
-          
+      - name: Upload Release (Reliable Sequential)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          TAG="${{ env.device }}_${{ env.version }}"
+          TITLE="${{ env.device }}_HyperMod"
+
+          # Tạo release nếu chưa có, hoặc cập nhật notes nếu đã tồn tại
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "$TITLE" --notes-file "$GITHUB_WORKSPACE/new_changelog.md" --latest
+          else
+            gh release edit "$TAG" --title "$TITLE" --notes-file "$GITHUB_WORKSPACE/new_changelog.md" --latest
+          fi
+
+          # Upload tuần tự từng file một kèm cơ chế retry 3 lần để không bao giờ rớt .001
+          for file in "$GITHUB_WORKSPACE/GithubRelease/"*; do
+            [ -f "$file" ] || continue
+            fname=$(basename "$file")
+            echo "[INFO] Đang upload: $fname ($(du -h "$file" | cut -f1))..."
+            
+            success=false
+            for attempt in 1 2 3; do
+              if gh release upload "$TAG" "$file" --clobber; then
+                echo "[OK] Upload thành công: $fname"
+                success=true
+                break
+              else
+                echo "[WARN] Lỗi khi upload $fname (lần $attempt/3), thử lại sau 5s..."
+                sleep 5
+              fi
+            done
+
+            if [ "$success" != "true" ]; then
+              echo "[ERROR] Thất bại hoàn toàn khi upload $fname!"
+              exit 1
+            fi
+          done
+
+          echo "=== Xác minh danh sách Assets trên Release ==="
+          gh release view "$TAG" --json assets --jq '.assets[] | "\(.name) - \(.size / 1048576 | floor) MB"'
