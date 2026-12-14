@@ -117,30 +117,35 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/GithubRelease"
           dst_zip="${{ github.workspace }}/zip/${{ env.device }}${{ env.version }}-HyperMod-fastboot.zip"
           if [ -f "$dst_zip" ]; then
-            cp -f "$dst_zip" "$GITHUB_WORKSPACE/GithubRelease/"
             unzip -j -o "$dst_zip" "images/boot.img" -d "$GITHUB_WORKSPACE/GithubRelease" 2>/dev/null || true
             unzip -j -o "$dst_zip" "images/magisk_boot.img" -d "$GITHUB_WORKSPACE/GithubRelease" 2>/dev/null || true
+            zip_size_mb=$(du -m "$dst_zip" | cut -f1)
+            if [ "$zip_size_mb" -lt 2000 ]; then
+              cp -f "$dst_zip" "$GITHUB_WORKSPACE/GithubRelease/"
+            else
+              echo "[INFO] File ZIP (${zip_size_mb}MB) vượt giới hạn 2GB của GitHub Release, chỉ upload qua Gofile."
+            fi
           fi
 
           cd "$GITHUB_WORKSPACE"
           build_mode=$([[ "${{ github.event.inputs.ext4 }}" == "true" ]] && echo "ext4 RW" || echo "erofs")
+          dl_link="${DOWNLOAD_LINK:-Không có link}"
 
-          cat <<EOF > new_changelog.md
-# [HyperMod v1.0.0](https://github.com/Jefino9488/HyperMod-Builder/blob/master/changelog.md)
-
-## TEST Build INFO
-
-- Device: ${{ env.device }}
-- Version: ${{ env.version }}
-- Region: ${{ github.event.inputs.region }}
-- Core Patch: ${{ github.event.inputs.core }}
-- Build: $build_mode
-
-## Download Link
-
-- Gofile Link: ${DOWNLOAD_LINK:-Không có link}
-- Direct Download: Tải trực tiếp file \`${{ env.device }}${{ env.version }}-HyperMod-fastboot.zip\` đính kèm bên dưới Release.
-EOF
+          {
+            echo "# [HyperMod v1.0.0](https://github.com/Jefino9488/HyperMod-Builder/blob/master/changelog.md)"
+            echo ""
+            echo "## TEST Build INFO"
+            echo ""
+            echo "- Device: ${{ env.device }}"
+            echo "- Version: ${{ env.version }}"
+            echo "- Region: ${{ github.event.inputs.region }}"
+            echo "- Core Patch: ${{ github.event.inputs.core }}"
+            echo "- Build: $build_mode"
+            echo ""
+            echo "## Download Link"
+            echo ""
+            echo "- [Download Fastboot ZIP]($dl_link)"
+          } > new_changelog.md
 
       - name: Upload Release
         uses: ncipollo/release-action@v1
@@ -152,4 +157,3 @@ EOF
           bodyFile: ${{ github.workspace }}/new_changelog.md
           allowUpdates: true
           makeLatest: true
-          
