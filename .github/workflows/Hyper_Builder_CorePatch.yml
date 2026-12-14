@@ -69,6 +69,13 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             python3 aria2 p7zip-full zstd dos2unix e2fsprogs android-sdk-libsparse-utils jq curl unzip
 
+      - name: Read Payload Super Info
+        run: |
+          set -e
+          python3 "$GITHUB_WORKSPACE/Builder/scripts/payload_info.py" "${{ github.event.inputs.URL }}" --json-out "$GITHUB_WORKSPACE/payload_info.json"
+          echo "=== payload_info.json ==="
+          cat "$GITHUB_WORKSPACE/payload_info.json"
+          
       - name: Download & Unpack
         run: |
           sudo bash "$GITHUB_WORKSPACE"/Builder/scripts/unpack.sh "${{ github.event.inputs.URL }}" "${{ env.device }}" "$GITHUB_WORKSPACE"
@@ -95,8 +102,8 @@ jobs:
 
       - name: Repack
         run: |
-          sudo bash "$GITHUB_WORKSPACE"/Builder/scripts/repack.sh "${{ env.device }}" "$GITHUB_WORKSPACE" "${{ github.event.inputs.ext4 }}"
-
+          sudo bash "$GITHUB_WORKSPACE"/Builder/scripts/repack.sh "${{ env.device }}" "$GITHUB_WORKSPACE" "${{ github.event.inputs.ext4 }}" "${{ github.event.inputs.URL }}"
+          
       - name: gofile upload
         run: |
           set -e
