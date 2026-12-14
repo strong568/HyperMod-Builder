@@ -1,4 +1,4 @@
-name: HyperMod_Fastboot_Corepatch yes
+name: HyperMod_Fastboot_Corepatch
 
 on:
   workflow_dispatch:
@@ -109,7 +109,7 @@ jobs:
           fi
           sudo mv -f "$src_zip" "$dst_zip"
           sudo chmod +x "$GITHUB_WORKSPACE/Builder/scripts/upload.sh"
-          sudo bash "$GITHUB_WORKSPACE/Builder/scripts/upload.sh" "$dst_zip" "$GITHUB_ENV"
+          sudo bash "$GITHUB_WORKSPACE/Builder/scripts/upload.sh" "$dst_zip" "$GITHUB_ENV" || true
 
       - name: release split & info
         run: |
@@ -117,13 +117,13 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/GithubRelease"
           dst_zip="${{ github.workspace }}/zip/${{ env.device }}${{ env.version }}-HyperMod-fastboot.zip"
           if [ -f "$dst_zip" ]; then
+            cp -f "$dst_zip" "$GITHUB_WORKSPACE/GithubRelease/"
             unzip -j -o "$dst_zip" "images/boot.img" -d "$GITHUB_WORKSPACE/GithubRelease" 2>/dev/null || true
             unzip -j -o "$dst_zip" "images/magisk_boot.img" -d "$GITHUB_WORKSPACE/GithubRelease" 2>/dev/null || true
           fi
 
           cd "$GITHUB_WORKSPACE"
           build_mode=$([[ "${{ github.event.inputs.ext4 }}" == "true" ]] && echo "ext4 RW" || echo "erofs")
-          dl_link="${DOWNLOAD_LINK:-Không có link}"
 
           cat <<EOF > new_changelog.md
 # [HyperMod v1.0.0](https://github.com/Jefino9488/HyperMod-Builder/blob/master/changelog.md)
@@ -138,7 +138,8 @@ jobs:
 
 ## Download Link
 
-- [Download Fastboot ZIP]($dl_link)
+- Gofile Link: ${DOWNLOAD_LINK:-Không có link}
+- Direct Download: Tải trực tiếp file \`${{ env.device }}${{ env.version }}-HyperMod-fastboot.zip\` đính kèm bên dưới Release.
 EOF
 
       - name: Upload Release
