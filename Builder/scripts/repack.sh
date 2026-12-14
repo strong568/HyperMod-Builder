@@ -1,3 +1,5 @@
+#!/bin/bash
+set -euo pipefail
 
 DEVICE="$1"
 WORKSPACE="$2"
@@ -9,148 +11,160 @@ BLUE='\033[1;34m'
 GREEN='\033[1;32m'
 
 sudo chmod +x "${WORKSPACE}/tools/"*
-chmod +x "${WORKSPACE}/tools/e2fsdroid"
-file "${WORKSPACE}/tools/e2fsdroid"
 echo -e "${YELLOW}- Repacking images"
 
-if grep -q "ro.product.product.manufacturer=QUALCOMM" "$WORKSPACE/${DEVICE}/images/product/etc/build.prop"; then
+IMG_DIR="${WORKSPACE}/${DEVICE}/images"
+
+# Nhận diện Qualcomm / MediaTek theo fstab thực tế trong vendor/etc
+if [ -f "${IMG_DIR}/vendor/etc/fstab.qcom" ]; then
     group_name="qti_dynamic_partitions"
-    fstab_file="$WORKSPACE/${DEVICE}/images/vendor/etc/fstab.qcom"
-    echo -e "${GREEN}- The device is manufactured by QUALCOMM"
-else
+    fstab_file="${IMG_DIR}/vendor/etc/fstab.qcom"
+    echo -e "${GREEN}- Detected QUALCOMM (fstab.qcom)"
+elif [ -f "${IMG_DIR}/vendor/etc/fstab.emmc" ]; then
     group_name="main"
-    fstab_file="$WORKSPACE/${DEVICE}/images/vendor/etc/fstab.emmc"
-    echo -e "${GREEN}- The device is manufactured by MEDIATEK"
+    fstab_file="${IMG_DIR}/vendor/etc/fstab.emmc"
+    echo -e "${GREEN}- Detected MEDIATEK (fstab.emmc)"
+else
+    fstab_file=$(find "${IMG_DIR}/vendor/etc" -maxdepth 1 -type f -name "fstab.*" | head -n 1)
+    group_name="qti_dynamic_partitions"
+    echo -e "${YELLOW}- Fallback fstab: ${fstab_file}"
 fi
 
-super_partition=$(grep -E "^\w+" "$fstab_file" | awk '{print $1}' | sort -u)
-super_partition=$(echo "$super_partition" | grep -v '^overlay$')
-
-echo "Detected partitions:"
-echo "$super_partition"
+# Chỉ lấy các phân vùng động thực sự có trong fstab (loại bỏ overlay/none/tmpfs)
+raw_parts=$(grep -E "^[a-zA-Z0-9_]+" "$fstab_file" | awk '{print $1}' | grep -vE '^(overlay|none|tmpfs|zram)' | sort -u)
 
 touch "${WORKSPACE}/compatible_list.txt"
-for device_code in "$WORKSPACE/${DEVICE}/images/product/etc/device_features/"*.xml; do
-    echo "$(basename "${device_code}" .xml)" >> "${WORKSPACE}/compatible_list.txt"
+for device_code in "${IMG_DIR}/product/etc/device_features/"*.xml; do
+    [ -f "$device_code" ] && basename "$device_code" .xml >> "${WORKSPACE}/compatible_list.txt"
 done
-echo -e "${GREEN}- List of compatible devices:"
-cat "${WORKSPACE}/compatible_list.txt"
+
+mkdir -p "${IMG_DIR}/config"
 
 if [[ "$EXT4" == true ]]; then
-    img_free() {
-        size_free="$(tune2fs -l "$WORKSPACE/${DEVICE}/images/${i}.img" | awk '/Free blocks:/ { print $3 }')"
-        size_free="$(echo "$size_free * 4096 / 1024 / 1024" | bc)"
-        if [[ $size_free -ge 1048576 ]]; then
-            File_Type="$(awk "BEGIN{print $size_free/1048576}") GB"
-        elif [[ $size_free -ge 1024 ]]; then
-            File_Type="$(awk "BEGIN{print $size_free/1024}") MB"
-        else
-            File_Type="${size_free} KB"
-        fi
-        echo -e "\e[1;33m - ${i}.img free: $File_Type \e[0m"
-    }
     for i in product system system_ext vendor; do
-        eval "${i}_size_orig=$(sudo du -sb "$WORKSPACE/${DEVICE}/images/${i}" | awk '{print $1}')"
-        if [[ "$(eval echo "\${${i}_size_orig}")" -lt 104857600 ]]; then
-            size=$(echo "$(eval echo "\${${i}_size_orig}") * 15 / 10 / 4096 * 4096" | bc)
-        elif [[ "$(eval echo "\${${i}_size_orig}")" -lt 1073741824 ]]; then
-            size=$(echo "$(eval echo "\${${i}_size_orig}") * 108 / 100 / 4096 * 4096" | bc)
+        [ -d "${IMG_DIR}/${i}" ] || { echo -e "${RED}[ERROR] Thiếu thư mục ${i}"; exit 1; }
+        touch "${IMG_DIR}/config/${i}_fs_config" "${IMG_DIR}/config/${i}_file_contexts"
+        sudo python3 "${WORKSPACE}/tools/fspatch.py" "${IMG_DIR}/${i}" "${IMG_DIR}/config/${i}_fs_config"
+        sudo python3 "${WORKSPACE}/tools/contextpatch.py" "${IMG_DIR}/${i}" "${IMG_DIR}/config/${i}_file_contexts"
+
+        orig_bytes=$(sudo du -sb "${IMG_DIR}/${i}" | awk '{print $1}')
+        if [ "$orig_bytes" -lt 104857600 ]; then
+            size_bytes=$(( orig_bytes * 15 / 10 ))
+        elif [ "$orig_bytes" -lt 1073741824 ]; then
+            size_bytes=$(( orig_bytes * 108 / 100 ))
         else
-            size=$(echo "$(eval echo "\${${i}_size_orig}") * 103 / 100 / 4096 * 4096" | bc)
+            size_bytes=$(( orig_bytes * 105 / 100 ))
         fi
-        eval "${i}_size=$(echo "$size * 4096 / 4096 / 4096" | bc)"
-    done
+        blocks=$(( (size_bytes + 4095) / 4096 ))
+        inodes=$(( $(sudo wc -l < "${IMG_DIR}/config/${i}_fs_config") + 128 ))
 
-    for i in product system system_ext vendor; do
-        if [[ ! -d "$WORKSPACE/${DEVICE}/images/$i" ]]; then
-            echo "Directory $WORKSPACE/${DEVICE}/images/$i does not exist, skipping."
-            continue
-        fi
-        sudo python3 "$WORKSPACE/tools/fspatch.py" "$WORKSPACE/${DEVICE}/images/$i" "$WORKSPACE/${DEVICE}/images/config/${i}_fs_config"
-        sudo python3 "$WORKSPACE/tools/contextpatch.py" "$WORKSPACE/${DEVICE}/images/$i" "$WORKSPACE/${DEVICE}/images/config/${i}_file_contexts"
-        eval "${i}_inode=$(sudo wc -l < "$WORKSPACE/${DEVICE}/images/config/${i}_fs_config")"
-        eval "${i}_inode=$(echo "$(eval echo "\${${i}_inode}") + 8" | bc)"
-
-        sudo "$WORKSPACE/tools/mke2fs" -O ^has_journal -L $i -I 256 -N "$(eval echo "\${${i}_inode}")" -M /$i -m 0 -t ext4 -b 4096 "$WORKSPACE/${DEVICE}/images/${i}.img" "$(eval echo "\${${i}_size}")"
-        sudo "$WORKSPACE/tools/e2fsdroid" -e -T 1230768000 -C "$WORKSPACE/${DEVICE}/images/config/${i}_fs_config" -S "$WORKSPACE/${DEVICE}/images/config/${i}_file_contexts" -f "$WORKSPACE/${DEVICE}/images/$i" -a /$i "$WORKSPACE/${DEVICE}/images/$i.img"
-        resize2fs -f -M "$WORKSPACE/${DEVICE}/images/$i.img"
-        img_free
-        sudo rm -rf "$WORKSPACE/${DEVICE}/images/$i"
+        sudo "${WORKSPACE}/tools/mke2fs" -O ^has_journal -L "$i" -I 256 -N "$inodes" -M "/$i" -m 0 -t ext4 -b 4096 "${IMG_DIR}/${i}.img" "$blocks"
+        sudo "${WORKSPACE}/tools/e2fsdroid" -e -T 1230768000 -C "${IMG_DIR}/config/${i}_fs_config" -S "${IMG_DIR}/config/${i}_file_contexts" -f "${IMG_DIR}/${i}" -a "/$i" "${IMG_DIR}/${i}.img"
+        sudo resize2fs -f -M "${IMG_DIR}/${i}.img" || true
+        sudo rm -rf "${IMG_DIR}/${i}"
     done
 else
     for partition in product system system_ext vendor; do
-        sudo python3 "$WORKSPACE/tools/fspatch.py" "$WORKSPACE/${DEVICE}/images/$partition" "$WORKSPACE/${DEVICE}/images/config/${partition}_fs_config"
-        sudo python3 "$WORKSPACE/tools/contextpatch.py" "$WORKSPACE/${DEVICE}/images/$partition" "$WORKSPACE/${DEVICE}/images/config/${partition}_file_contexts"
-        echo -e "${GREEN}- Creating $partition in erofs format"
+        [ -d "${IMG_DIR}/${partition}" ] || { echo -e "${RED}[ERROR] Thiếu thư mục ${partition}"; exit 1; }
+        touch "${IMG_DIR}/config/${partition}_fs_config" "${IMG_DIR}/config/${partition}_file_contexts"
+        sudo python3 "${WORKSPACE}/tools/fspatch.py" "${IMG_DIR}/${partition}" "${IMG_DIR}/config/${partition}_fs_config"
+        sudo python3 "${WORKSPACE}/tools/contextpatch.py" "${IMG_DIR}/${partition}" "${IMG_DIR}/config/${partition}_file_contexts"
+        echo -e "${GREEN}- Creating ${partition}.img in erofs format"
         sudo "${WORKSPACE}/tools/mkfs.erofs" --quiet -zlz4hc,9 -T 1230768000 \
-            --mount-point /"$partition" \
-            --fs-config-file "$WORKSPACE/${DEVICE}/images/config/${partition}_fs_config" \
-            --file-contexts "$WORKSPACE/${DEVICE}/images/config/${partition}_file_contexts" \
-            "$WORKSPACE/${DEVICE}/images/$partition.img" "$WORKSPACE/${DEVICE}/images/$partition"
-        sudo rm -rf "$WORKSPACE/${DEVICE}/images/$partition"
+            --mount-point "/${partition}" \
+            --fs-config-file "${IMG_DIR}/config/${partition}_fs_config" \
+            --file-contexts "${IMG_DIR}/config/${partition}_file_contexts" \
+            "${IMG_DIR}/${partition}.img" "${IMG_DIR}/${partition}"
+        sudo rm -rf "${IMG_DIR}/${partition}"
     done
 fi
 
+# Lọc các phân vùng thực tế có file .img tồn tại để gộp vào super.img
+super_partition=()
+for pname in $raw_parts; do
+    if [ -f "${IMG_DIR}/${pname}.img" ]; then
+        super_partition+=("$pname")
+    fi
+done
+
+if [ "${#super_partition[@]}" -eq 0 ]; then
+    echo -e "${RED}[ERROR] Không có phân vùng nào để tạo super.img!"
+    ls -lh "${IMG_DIR}"
+    exit 1
+fi
+echo "Super partitions: ${super_partition[*]}"
+
 total_size=0
 block_size=4096
-for pname in ${super_partition}; do
-    eval "${pname}_size=\$(du -b \"${WORKSPACE}/${DEVICE}/images/$pname.img\" | awk '{print \$1}')"
-    total_size=$(( total_size + ${pname}_size ))
+declare -A part_sizes
+for pname in "${super_partition[@]}"; do
+    psize=$(stat -c%s "${IMG_DIR}/${pname}.img")
+    part_sizes["$pname"]="$psize"
+    total_size=$(( total_size + psize ))
 done
-total_size=$(( total_size + 524288 ))
-if (( total_size % block_size != 0 )); then
-    total_size=$(( total_size + block_size - (total_size % block_size) ))
+
+# Căn chỉnh group_size và device_size (mặc định 8.5 GiB = 9126805504 cho munch/Qualcomm VAB)
+group_size=$(( ((total_size + 4194304 + block_size - 1) / block_size) * block_size ))
+device_size=9126805504
+if [ $(( group_size + 4194304 )) -gt "$device_size" ]; then
+    device_size=$(( ((group_size + 16777216 + 1048575) / 1048576) * 1048576 ))
 fi
 
-lpargs="--metadata-size 65536 --super-name super --block-size $block_size --metadata-slots 3 --device-size auto --group ${group_name}_a:${total_size} --group ${group_name}_b:${total_size}"
-for pname in ${super_partition}; do
-    eval subsize="\$${pname}_size"
-    lpargs="$lpargs --partition ${pname}_a:readonly:${subsize}:${group_name}_a --image ${pname}_a=${WORKSPACE}/${DEVICE}/images/${pname}.img --partition ${pname}_b:readonly:0:${group_name}_b"
+lpargs=(
+    --metadata-size 65536
+    --super-name super
+    --block-size "$block_size"
+    --metadata-slots 3
+    --device "super:${device_size}"
+    --group "${group_name}_a:${group_size}"
+    --group "${group_name}_b:0"
+    --virtual-ab
+    --sparse
+)
+
+for pname in "${super_partition[@]}"; do
+    lpargs+=(
+        --partition "${pname}_a:readonly:${part_sizes[$pname]}:${group_name}_a"
+        --image "${pname}_a=${IMG_DIR}/${pname}.img"
+        --partition "${pname}_b:readonly:0:${group_name}_b"
+    )
 done
 
-"${WORKSPACE}/tools/lpmake" $lpargs --virtual-ab --sparse --output "${WORKSPACE}/${DEVICE}/images/super.img"
+sudo "${WORKSPACE}/tools/lpmake" "${lpargs[@]}" --output "${IMG_DIR}/super.img"
 
-for pname in ${super_partition}; do
-    if [ -f "${WORKSPACE}/${DEVICE}/images/${pname}.img" ]; then
-        rm -rf "${WORKSPACE}/${DEVICE}/images/${pname}.img"
-    fi
-    unset pname
+if [ ! -s "${IMG_DIR}/super.img" ]; then
+    echo -e "${RED}[ERROR] lpmake không tạo được super.img!"
+    exit 1
+fi
+ls -lh "${IMG_DIR}/super.img"
+
+for pname in "${super_partition[@]}"; do
+    sudo rm -f "${IMG_DIR}/${pname}.img"
 done
 
 echo -e "${YELLOW}- Downloading and preparing ${DEVICE} fastboot working directory"
-
-mkdir -p "${WORKSPACE}/zip"
+mkdir -p "${WORKSPACE}/zip/images"
 
 LATEST_RELEASE_URL=$(curl -s https://api.github.com/repos/Jefino9488/Fastboot-Flasher/releases/latest | grep "browser_download_url.*zip" | cut -d '"' -f 4)
 aria2c -x16 -j"$(nproc)" -U "Mozilla/5.0" -o "fastboot_flasher_latest.zip" "${LATEST_RELEASE_URL}"
+unzip -q -o "fastboot_flasher_latest.zip" -d "${WORKSPACE}/zip"
+rm -f "fastboot_flasher_latest.zip"
 
-unzip -q "fastboot_flasher_latest.zip" -d "${WORKSPACE}/zip"
-
-rm "fastboot_flasher_latest.zip"
-
-echo -e "${BLUE}- Downloaded and prepared ${DEVICE} fastboot working directory"
-
-mv "${WORKSPACE}/magisk/new-boot.img" "${WORKSPACE}/${DEVICE}/images/magisk_boot.img"
+[ -f "${WORKSPACE}/magisk/new-boot.img" ] && mv -f "${WORKSPACE}/magisk/new-boot.img" "${IMG_DIR}/magisk_boot.img"
 
 echo -e "${YELLOW}- Patching vbmeta"
-if [ -f "${WORKSPACE}/${DEVICE}/images/vbmeta.img" ]; then
-    sudo "${WORKSPACE}/tools/vbmeta-disable-verification" "${WORKSPACE}/${DEVICE}/images/vbmeta.img"
-fi
-if [ -f "${WORKSPACE}/${DEVICE}/images/vbmeta_system.img" ]; then
-    sudo "${WORKSPACE}/tools/vbmeta-disable-verification" "${WORKSPACE}/${DEVICE}/images/vbmeta_system.img"
-fi
-if [ -f "${WORKSPACE}/${DEVICE}/images/vbmeta_vendor.img" ]; then
-    sudo "${WORKSPACE}/tools/vbmeta-disable-verification" "${WORKSPACE}/${DEVICE}/images/vbmeta_vendor.img"
-fi
+for vb in vbmeta.img vbmeta_system.img vbmeta_vendor.img; do
+    if [ -f "${IMG_DIR}/${vb}" ]; then
+        sudo "${WORKSPACE}/tools/vbmeta-disable-verification" "${IMG_DIR}/${vb}"
+    fi
+done
 
-mkdir -p "${WORKSPACE}/zip/images"
+mv -f "${WORKSPACE}/compatible_list.txt" "${WORKSPACE}/zip/compatible_list.txt"
+sudo cp -f "${IMG_DIR}"/*.img "${WORKSPACE}/zip/images/"
+ls -lh "${WORKSPACE}/zip/images/"
 
-mv "${WORKSPACE}/compatible_list.txt" "${WORKSPACE}/zip/compatible_list.txt"
-
-cp "${WORKSPACE}/${DEVICE}/images"/* "${WORKSPACE}/zip/images/"
-
-cd "${WORKSPACE}/zip" || exit
-
+cd "${WORKSPACE}/zip"
 echo -e "${YELLOW}- Zipping fastboot files"
-7z a -tzip "${WORKSPACE}/zip/${DEVICE}_fastboot.zip" . || true
+7z a -tzip -mx=1 "${WORKSPACE}/zip/${DEVICE}_fastboot.zip" ./*
+ls -lh "${WORKSPACE}/zip/${DEVICE}_fastboot.zip"
 echo -e "${GREEN}- ${DEVICE}_fastboot.zip created successfully"
