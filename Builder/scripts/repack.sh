@@ -30,7 +30,7 @@ else
     echo -e "${YELLOW}- Fallback fstab: ${fstab_file}"
 fi
 
-# Chỉ lấy các phân vùng động thực sự có trong fstab (loại bỏ overlay/none/tmpfs)
+# Chỉ lấy các phân vùng động thực sự có trong fstab (loại bỏ overlay/none/tmpfs/zram)
 raw_parts=$(grep -E "^[a-zA-Z0-9_]+" "$fstab_file" | awk '{print $1}' | grep -vE '^(overlay|none|tmpfs|zram)' | sort -u)
 
 touch "${WORKSPACE}/compatible_list.txt"
@@ -41,6 +41,24 @@ done
 mkdir -p "${IMG_DIR}/config"
 
 if [[ "$EXT4" == true ]]; then
+    # Tạo file mke2fs.conf chuẩn Android (loại bỏ orphan_file và metadata_csum_seed của Ubuntu 24.04)
+    ANDROID_MKE2FS_CONF="/tmp/android_mke2fs.conf"
+    cat <<'EOF' > "$ANDROID_MKE2FS_CONF"
+[defaults]
+    base_features = sparse_super,large_file,filetype,resize_inode,dir_index,ext_attr
+    default_mntopts = acl,user_xattr
+    enable_periodic_fsck = 0
+    blocksize = 4096
+    inode_size = 256
+    inode_ratio = 16384
+
+[fs_types]
+    ext4 = {
+        features = has_journal,extent,huge_file,flex_bg,uninit_bg,dir_nlink,extra_isize
+        inode_size = 256
+    }
+EOF
+
     for i in product system system_ext vendor; do
         [ -d "${IMG_DIR}/${i}" ] || { echo -e "${RED}[ERROR] Thiếu thư mục ${i}"; exit 1; }
         touch "${IMG_DIR}/config/${i}_fs_config" "${IMG_DIR}/config/${i}_file_contexts"
@@ -49,17 +67,23 @@ if [[ "$EXT4" == true ]]; then
 
         orig_bytes=$(sudo du -sb "${IMG_DIR}/${i}" | awk '{print $1}')
         if [ "$orig_bytes" -lt 104857600 ]; then
-            size_bytes=$(( orig_bytes * 15 / 10 ))
+            size_bytes=$(( orig_bytes * 150 / 100 ))
         elif [ "$orig_bytes" -lt 1073741824 ]; then
-            size_bytes=$(( orig_bytes * 108 / 100 ))
+            size_bytes=$(( orig_bytes * 115 / 100 ))
         else
-            size_bytes=$(( orig_bytes * 105 / 100 ))
+            size_bytes=$(( orig_bytes * 110 / 100 ))
         fi
         blocks=$(( (size_bytes + 4095) / 4096 ))
-        inodes=$(( $(sudo wc -l < "${IMG_DIR}/config/${i}_fs_config") + 128 ))
+        inodes=$(( $(sudo wc -l < "${IMG_DIR}/config/${i}_fs_config") + 256 ))
 
-        sudo "${WORKSPACE}/tools/mke2fs" -O ^has_journal -L "$i" -I 256 -N "$inodes" -M "/$i" -m 0 -t ext4 -b 4096 "${IMG_DIR}/${i}.img" "$blocks"
-        sudo "${WORKSPACE}/tools/e2fsdroid" -e -T 1230768000 -C "${IMG_DIR}/config/${i}_fs_config" -S "${IMG_DIR}/config/${i}_file_contexts" -f "${IMG_DIR}/${i}" -a "/$i" "${IMG_DIR}/${i}.img"
+        echo -e "${GREEN}- Creating ${i}.img in ext4 format (${blocks} blocks, ${inodes} inodes)"
+        sudo env MKE2FS_CONFIG="$ANDROID_MKE2FS_CONF" "${WORKSPACE}/tools/mke2fs" \
+            -O ^has_journal -L "$i" -I 256 -N "$inodes" -M "/$i" -m 0 -t ext4 -b 4096 \
+            "${IMG_DIR}/${i}.img" "$blocks"
+        sudo "${WORKSPACE}/tools/e2fsdroid" -e -T 1230768000 \
+            -C "${IMG_DIR}/config/${i}_fs_config" \
+            -S "${IMG_DIR}/config/${i}_file_contexts" \
+            -f "${IMG_DIR}/${i}" -a "/$i" "${IMG_DIR}/${i}.img"
         sudo resize2fs -f -M "${IMG_DIR}/${i}.img" || true
         sudo rm -rf "${IMG_DIR}/${i}"
     done
