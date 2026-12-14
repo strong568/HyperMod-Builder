@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-# @zuri1503
+# - extended with JSON output & multi-device super calculation
 
+import argparse
+import json
 import os
 import sys
 import struct
@@ -10,13 +12,18 @@ import zipfile
 import threading
 import time
 from contextlib import contextmanager
-from typing import IO, Generator, Dict, Any, Optional
+from typing import IO, Generator, Dict, Any, Optional, List
 
-_CHUNK_SIZE = 128 * 1024 * 1024
+_ALIGN_64M = 64 * 1024 * 1024
+_ALIGN_1M = 1024 * 1024
+_META_RESERVE = 4 * 1024 * 1024
 _GIB = 1024**3
 _REQUEST_TIMEOUT = 30
 _SPINNER = [".  ", ".. ", "..."]
 _PAYLOAD_MAGIC = b"CrAU"
+_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+}
 
 
 class RemoteZipFile:
@@ -25,23 +32,55 @@ class RemoteZipFile:
     def __init__(self, url: str, timeout: int = _REQUEST_TIMEOUT) -> None:
         self.url = url
         self._timeout = timeout
-        req = urllib.request.Request(url, method="HEAD")
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            self.size = int(resp.headers.get("Content-Length", 0))
+        self.size = 0
         self.pos = 0
+
+        # Thử HEAD trước
+        try:
+            req = urllib.request.Request(url, headers=_HEADERS, method="HEAD")
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                self.url = resp.geturl()
+                self.size = int(resp.headers.get("Content-Length", 0))
+        except (urllib.error.URLError, ValueError):
+            self.size = 0
+
+        # Fallback sang GET Range: bytes=0-0 nếu server chặn HEAD hoặc không trả Content-Length
+        if self.size <= 0:
+            req = urllib.request.Request(self.url, headers={**_HEADERS, "Range": "bytes=0-0"})
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                self.url = resp.geturl()
+                content_range = resp.headers.get("Content-Range", "")
+                if "/" in content_range:
+                    total_str = content_range.rsplit("/", 1)[-1].strip()
+                    if total_str.isdigit():
+                        self.size = int(total_str)
+                if self.size <= 0:
+                    self.size = int(resp.headers.get("Content-Length", 0))
+
+        if self.size <= 0:
+            raise ValueError("Cannot determine remote zip file size")
 
     def read(self, size: int = -1) -> bytes:
         if size == -1:
             size = self.size - self.pos
-        if size <= 0:
+        if size <= 0 or self.pos >= self.size:
             return b""
         end = min(self.pos + size - 1, self.size - 1)
-        req = urllib.request.Request(self.url)
-        req.add_header("Range", f"bytes={self.pos}-{end}")
-        with urllib.request.urlopen(req, timeout=self._timeout) as resp:
-            data = resp.read()
-        self.pos += len(data)
-        return data
+        last_err: Optional[Exception] = None
+        for attempt in range(3):
+            try:
+                req = urllib.request.Request(
+                    self.url,
+                    headers={**_HEADERS, "Range": f"bytes={self.pos}-{end}"},
+                )
+                with urllib.request.urlopen(req, timeout=self._timeout) as resp:
+                    data = resp.read()
+                self.pos += len(data)
+                return data
+            except (urllib.error.URLError, TimeoutError, OSError) as e:
+                last_err = e
+                time.sleep(1.5 * (attempt + 1))
+        raise RuntimeError(f"Failed to read remote range {self.pos}-{end}: {last_err}")
 
     def seek(self, offset: int, whence: int = 0) -> int:
         if whence == 0:
@@ -111,15 +150,33 @@ class ProtoReader:
         return data
 
 
+def _calc_slot_super_size(raw_size: int) -> int:
+    if raw_size <= 0:
+        return 0
+    next_64m = ((raw_size + _ALIGN_64M - 1) // _ALIGN_64M) * _ALIGN_64M
+    gap = next_64m - raw_size
+    if gap == 0:
+        return raw_size
+    # Chuẩn AOSP/Xiaomi thường đặt group_size = super - 4MiB (hoặc 2..8MiB)
+    if gap <= 8 * _ALIGN_1M:
+        return next_64m
+    # Máy có super không chia hết cho 64 MiB (một số máy MTK)
+    return ((raw_size + _META_RESERVE + _ALIGN_1M - 1) // _ALIGN_1M) * _ALIGN_1M
+
+
 def extract_manifest_info(manifest_bytes: bytes) -> Optional[Dict[str, Any]]:
     reader = ProtoReader(manifest_bytes)
     dpm_bytes = None
+    block_size = 4096
 
     while not reader.eof():
         field_num, wire_type = reader.read_tag()
-        if field_num == 15 and wire_type == 2:
+        if field_num == 3 and wire_type == 0:
+            val = reader.read_varint()
+            if val > 0:
+                block_size = val
+        elif field_num == 15 and wire_type == 2:
             dpm_bytes = reader.read_bytes()
-            break
         elif field_num is not None:
             reader.skip_wire_type(wire_type)
 
@@ -129,7 +186,7 @@ def extract_manifest_info(manifest_bytes: bytes) -> Optional[Dict[str, Any]]:
     dpm_reader = ProtoReader(dpm_bytes)
     snapshot_enabled = False
     vabc_enabled = False
-    raw_groups = []
+    raw_groups: List[bytes] = []
 
     while not dpm_reader.eof():
         field_num, wire_type = dpm_reader.read_tag()
@@ -147,7 +204,7 @@ def extract_manifest_info(manifest_bytes: bytes) -> Optional[Dict[str, Any]]:
         g_reader = ProtoReader(g_bytes)
         name = ""
         size = 0
-        partitions = []
+        partitions: List[str] = []
 
         while not g_reader.eof():
             field_num, wire_type = g_reader.read_tag()
@@ -160,19 +217,40 @@ def extract_manifest_info(manifest_bytes: bytes) -> Optional[Dict[str, Any]]:
             elif field_num is not None:
                 g_reader.skip_wire_type(wire_type)
 
-        parsed_groups.append(
-            {"name": name, "size": size, "partition_names": partitions}
-        )
+        if name:
+            parsed_groups.append(
+                {"name": name, "size": size, "partitions": partitions}
+            )
+
+    is_vab = snapshot_enabled or vabc_enabled
+    if vabc_enabled:
+        ota_type = "Virtual A/B Compression"
+    elif snapshot_enabled:
+        ota_type = "Virtual A/B"
+    else:
+        ota_type = "A/B"
+
+    total_group_size = sum(g["size"] for g in parsed_groups)
+    slot_size = _calc_slot_super_size(total_group_size)
+    device_size = slot_size if is_vab else slot_size * 2
 
     return {
+        "architecture": ota_type,
+        "is_vab": is_vab,
         "snapshot_enabled": snapshot_enabled,
         "vabc_enabled": vabc_enabled,
+        "block_size": block_size,
+        "device_size": device_size,
         "groups": parsed_groups,
     }
 
 
 @contextmanager
-def loading_animation(message: str = "Reading payload.bin") -> Generator:
+def loading_animation(message: str = "Reading payload.bin", enabled: bool = True) -> Generator:
+    if not enabled or not sys.stdout.isatty():
+        yield
+        return
+
     stop = threading.Event()
 
     def _spin() -> None:
@@ -195,26 +273,22 @@ def loading_animation(message: str = "Reading payload.bin") -> Generator:
 
 
 def print_manifest(info: Optional[Dict[str, Any]]) -> None:
-    ota_type = "A/B"
-    if info:
-        if info.get("vabc_enabled", False):
-            ota_type = "Virtual A/B Compression"
-        elif info.get("snapshot_enabled", False):
-            ota_type = "Virtual A/B"
-
-    print(f"\nArchitecture:\n> {ota_type}")
-
     if not info:
         print("\nDynamic Partition Metadata Not Found")
         return
 
+    print(f"\nArchitecture:\n> {info['architecture']}")
+    print(
+        f"\nSuper Device Size:\n> {info['device_size'] / _GIB:.2f} GiB ({info['device_size']})"
+    )
+    print(f"\nBlock Size:\n> {info['block_size']}")
+
     groups = info.get("groups", [])
     for i, g in enumerate(groups):
-        physical_size = round(g["size"] / _CHUNK_SIZE) * _CHUNK_SIZE
         print(f"\nGroup:\n> {g['name']}")
-        print(f"\nSize:\n> {physical_size / _GIB:.2f}GB ({physical_size})")
-        if g["partition_names"]:
-            print(f"\nPartitions:\n> " + "\n> ".join(g["partition_names"]) + "\n")
+        print(f"\nMax Group Size:\n> {g['size'] / _GIB:.2f} GiB ({g['size']})")
+        if g["partitions"]:
+            print("\nPartitions:\n> " + "\n> ".join(g["partitions"]))
         if i < len(groups) - 1:
             print()
 
@@ -252,24 +326,42 @@ def _process_local(path: str) -> bytes:
 
 
 def main() -> None:
-    if len(sys.argv) < 2:
-        print(
-            f"Usage: python {os.path.basename(sys.argv[0])} <payload.bin|ota.zip|URL>"
-        )
-        sys.exit(1)
+    parser = argparse.ArgumentParser(
+        description="Read dynamic partition / super info from payload.bin, OTA zip, or URL"
+    )
+    parser.add_argument("target", help="Path to payload.bin, ota.zip, or HTTP(S) URL")
+    parser.add_argument(
+        "--json", action="store_true", help="Print JSON output only to stdout"
+    )
+    parser.add_argument(
+        "--json-out", metavar="FILE", help="Write JSON output to FILE and print summary"
+    )
+    args = parser.parse_args()
 
-    target = sys.argv[1]
     processor = (
-        _process_url if target.startswith(("http://", "https://")) else _process_local
+        _process_url
+        if args.target.startswith(("http://", "https://"))
+        else _process_local
     )
 
     try:
-        with loading_animation():
-            raw_manifest = processor(target)
+        with loading_animation(enabled=not args.json):
+            raw_manifest = processor(args.target)
             info = extract_manifest_info(raw_manifest)
-        print_manifest(info)
-    except (OSError, ValueError, urllib.error.URLError) as e:
-        print(f"\nError: {e}", file=sys.stderr)
+
+        if not info:
+            raise ValueError("DynamicPartitionMetadata not found in payload.bin")
+
+        if args.json_out:
+            with open(args.json_out, "w", encoding="utf-8") as out_f:
+                json.dump(info, out_f, indent=2)
+
+        if args.json:
+            print(json.dumps(info, indent=2))
+        else:
+            print_manifest(info)
+    except (OSError, ValueError, RuntimeError, urllib.error.URLError) as e:
+        print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
 
 
