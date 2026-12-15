@@ -1,4 +1,4 @@
-name: HyperMod_Fastboot_Corepatch (dsv)
+name: HyperMod_hybrid_Corepatch (dsv)
 run-name: "HyperMod [${{ inputs.region }}] (${{ inputs.ext4 && 'ext4 RW' || 'erofs' }}${{ inputs.dfe && ' + DFE' || '' }}${{ inputs.remove_avb && ' + NoAVB' || '' }}) | ${{ inputs.URL }}"
 
 on:
