@@ -281,7 +281,7 @@ jobs:
 
       - name: Repack
         run: |
-          sudo bash "$GITHUB_WORKSPACE/Builder/scripts/repack.sh" "${{ env.device }}" "$GITHUB_WORKSPACE" "${{ github.event.inputs.ext4 }}" "${{ github.event.inputs.URL }}"
+          sudo bash "$GITHUB_WORKSPACE/Builder/scripts/repack.sh" "${{ env.device }}" "$GITHUB_WORKSPACE" "${{ github.event.inputs.ext4 }}" "${{ github.event.inputs.URL }}" "${{ github.event.inputs.dfe }}"
 
       - name: gofile upload
         run: |
