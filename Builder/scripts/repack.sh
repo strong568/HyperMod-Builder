@@ -321,7 +321,7 @@ sudo rm -rf "${WORKSPACE}/zip"
 mkdir -p "${WORKSPACE}/zip/images"
 
 # 1. Tải và giải nén Fastboot Flasher
-LATEST_RELEASE_URL=$(curl -s https://api.github.com/repos/Jefino9488/Fastboot-Flasher/releases/latest | grep "browser_download_url.*zip" | cut -d '"' -f 4)
+LATEST_RELEASE_URL=$(curl -s https://api.github.com/repos/Jefino9488/Fastboot-Flasher/releases/latest | grep "browser_download_url.*zip" | head -n 1 | cut -d '"' -f 4)
 aria2c -x16 -j"$(nproc)" -U "Mozilla/5.0" -o "fastboot_flasher_latest.zip" "${LATEST_RELEASE_URL}"
 unzip -q -o "fastboot_flasher_latest.zip" -d "${WORKSPACE}/zip"
 rm -f "fastboot_flasher_latest.zip"
@@ -383,7 +383,7 @@ for group in VARIANT_GROUPS:
         for member in group:
             add_dev(member)
 
-# Đồng bộ lại compatible_list.txt cho Fastboot-Flasher (installer.bat / installer.sh)
+# Đồng bộ lại compatible_list.txt cho Fastboot-Flasher
 compat_path.write_text("\n".join(devices) + "\n", encoding="utf-8", newline="\n")
 
 # Sinh dòng kiểm tra Edify trong updater-script
@@ -397,7 +397,6 @@ pattern = re.compile(r'^.*getprop\(\s*"ro\.product\.device"\s*\).*abort\(.*$', r
 if pattern.search(raw):
     updated = pattern.sub(lambda _: new_check_line, raw, count=1)
 else:
-    # Fallback nếu sau này đổi mẫu updater-script
     updated = raw.replace("DEVICE1", devices[0])
     if len(devices) > 1:
         updated = updated.replace("DEVICE2", devices[1])
@@ -421,7 +420,6 @@ else
     exit 1
 fi
 
-
 if [ -f "${WORKSPACE}/magisk/new-boot.img" ]; then
     mv -f "${WORKSPACE}/magisk/new-boot.img" "${IMG_DIR}/magisk_boot.img"
 fi
@@ -440,6 +438,102 @@ fi
 mv -f "${WORKSPACE}/compatible_list.txt" "${WORKSPACE}/zip/compatible_list.txt"
 sudo cp -f "${IMG_DIR}"/*.img "${WORKSPACE}/zip/images/"
 ls -lh "${WORKSPACE}/zip/images/"
+
+# 3. Tự động tạo config.txt & vá tương thích cho installer.bat / installer.sh
+echo -e "${YELLOW}- Generating config.txt & patching Fastboot-Flasher scripts${NC}"
+sudo python3 - "${WORKSPACE}/zip" "${DEVICE}" <<'PY'
+from pathlib import Path
+import sys
+
+zip_dir = Path(sys.argv[1])
+device = sys.argv[2].strip().lower()
+
+compat_file = zip_dir / "compatible_list.txt"
+compat_list = []
+if compat_file.exists():
+    for line in compat_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+        d = line.strip().lower()
+        if d and d not in compat_list:
+            compat_list.append(d)
+if not compat_list:
+    compat_list = [device]
+
+images_dir = zip_dir / "images"
+preloader = ""
+images = []
+for img in sorted(images_dir.glob("*.img")):
+    name = img.name
+    low = name.lower()
+    if low == "magisk_boot.img":
+        continue
+    if low.startswith("preloader"):
+        preloader = name
+        continue
+    images.append(name)
+
+lines = [
+    f"DEVICE={device}",
+    f"COMPATIBLE={','.join(compat_list)}",
+    f"PRELOADER={preloader}",
+    "DISABLE_VERITY=no",
+    f"IMAGES={','.join(images)}",
+]
+
+cfg_path = zip_dir / "config.txt"
+cfg_path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+print("=== Generated config.txt ===")
+print("\n".join(lines))
+
+# Vá installer.bat: dùng cd /d để chạy được cả khi mở CMD từ ổ đĩa khác
+bat_path = zip_dir / "installer.bat"
+if bat_path.exists():
+    bat_raw = bat_path.read_text(encoding="utf-8", errors="ignore")
+    if 'cd "%imagesPath%"' in bat_raw:
+        bat_raw = bat_raw.replace('cd "%imagesPath%"', 'cd /d "%imagesPath%"')
+        bat_path.write_text(bat_raw, encoding="utf-8")
+        print("- Patched installer.bat (cd /d)")
+
+# Vá installer.sh: bổ sung kiểm tra fastboot getvar product nếu bản gốc chưa có
+sh_path = zip_dir / "installer.sh"
+if sh_path.exists():
+    sh_raw = sh_path.read_text(encoding="utf-8", errors="ignore").replace("\r\n", "\n")
+    marker = "# Format data prompt"
+    if "getvar product" not in sh_raw and marker in sh_raw:
+        check_block = """# ========================================================
+# Wait for device and validate compatibility
+# ========================================================
+printf "${BLUE}Waiting for device in fastboot mode...${NC}\\n"
+device=""
+while [ -z "$device" ]; do
+    device=$("$fastboot" getvar product 2>&1 | awk -F': ' '/^product:/{print $2; exit}' | tr -d '\\r')
+    [ -z "$device" ] && sleep 3
+done
+
+IFS=',' read -ra COMPAT_ARRAY <<< "$COMPATIBLE"
+compatibleDevice=false
+for c in "${COMPAT_ARRAY[@]}"; do
+    c=$(echo "$c" | xargs)
+    if [ "$device" = "$c" ]; then
+        compatibleDevice=true
+        break
+    fi
+done
+
+if [ "$compatibleDevice" != true ]; then
+    printf "${RED}ERROR: Device not compatible! Your device: %s | Compatible: %s${NC}\\n" "$device" "$COMPATIBLE"
+    exit 1
+fi
+printf "${GREEN}Device detected: %s${NC}\\n" "$device"
+
+# ========================================================
+""" + marker
+        sh_raw = sh_raw.replace("# ========================================================\n" + marker, check_block, 1)
+        sh_path.write_text(sh_raw, encoding="utf-8", newline="\n")
+        print("- Patched installer.sh (added device compatibility check)")
+PY
+
+sudo chmod 644 "${WORKSPACE}/zip/config.txt"
+[ -f "${WORKSPACE}/zip/installer.sh" ] && sudo chmod 755 "${WORKSPACE}/zip/installer.sh"
 
 rm -f "${WORKSPACE}/${DEVICE}_fastboot.zip" "${WORKSPACE}/zip/${DEVICE}_fastboot.zip"
 cd "${WORKSPACE}/zip"
