@@ -1,4 +1,7 @@
 {
+  "alioth": {
+    "super_size": 9126805504
+  },
   "amethyst": {
     "super_size": 9126805504
   },
@@ -10,6 +13,9 @@
   },
   "babylon": {
     "super_size": 9663676416
+  },
+  "brussels": {
+    "super_size": 11804868608
   },
   "byron": {
     "super_size": 14495514624
@@ -53,6 +59,9 @@
   "haotian": {
     "super_size": 11811160064
   },
+  "hongkong": {
+    "super_size": 18784190464
+  },
   "houji": {
     "super_size": 8321499136
   },
@@ -63,13 +72,16 @@
     "super_size": 11811160064
   },
   "lisa": {
-    "super_size": 9077522432
+    "super_size": 9126805504
   },
   "liuqin": {
     "super_size": 9126805504
   },
   "luming": {
     "super_size": 11811160064
+  },
+  "madrid": {
+    "super_size": 18784190464
   },
   "manet": {
     "super_size": 9126805504

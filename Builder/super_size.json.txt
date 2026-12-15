@@ -1,0 +1,24 @@
+update
+nhập nhiều link, chạy
+
+termux
+
+python3 Builder/scripts/payload_info.py \
+  "https://cdnorg.d.miui.com/.../miui_MUNCH_OS1.0.xxx.zip" \
+  "https://cdnorg.d.miui.com/.../miui_RUBY_OS1.0.xxx.zip" \
+  --super-db Builder/super_size.json \
+  --update-db
+  
+python3 /storage/emulated/0/Download/hypermod/payload_info.py \
+  "https://bkt-sgp-miui-ota-update-alisgp.oss-ap-southeast-1.aliyuncs.com/OS1.0.9.0.ULMIDXM/miui_MUNCHIDGlobal_OS1.0.9.0.ULMIDXM_c4cead1837_14.0.zip" \
+  "https://bkt-sgp-miui-ota-update-alisgp.oss-ap-southeast-1.aliyuncs.com/OS4.0.8.0.XDRMIXM/brussels_global-ota_full-OS4.0.8.0.XDRMIXM-user-17.0-6e9180ab0e.zip" \
+  --super-db /storage/emulated/0/Download/hypermod/super_size.json \
+  --update-db
+  
+  /storage/emulated/0/Download/hypermod/
+
+python3 /storage/emulated/0/Download/hypermod/payload_info.py \
+  "https://bkt-sgp-miui-ota-update-alisgp.oss-ap-southeast-1.aliyuncs.com/OS4.0.8.0.XPCCNXM/pudding-ota_full-OS4.0.8.0.XPCCNXM-user-17.0-bcf7cb3405.zip" \
+  "https://bkt-sgp-miui-ota-update-alisgp.oss-ap-southeast-1.aliyuncs.com/OS4.0.4.0.XPCEUXM/pudding_eea_global-ota_full-OS4.0.4.0.XPCEUXM-user-17.0-792549ff97.zip" \
+  --super-db /storage/emulated/0/Download/hypermod/super_size.json \
+  --update-db
