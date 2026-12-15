@@ -69,12 +69,30 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             python3 aria2 p7zip-full zstd dos2unix e2fsprogs android-sdk-libsparse-utils jq curl unzip
 
-      - name: Read Payload Super Info
+      - name: Read Payload Super Info & Sync super_size.json
         run: |
           set -e
-          python3 "$GITHUB_WORKSPACE/Builder/scripts/payload_info.py" "${{ github.event.inputs.URL }}" --json-out "$GITHUB_WORKSPACE/payload_info.json"
+          python3 "$GITHUB_WORKSPACE/Builder/scripts/payload_info.py" \
+            "${{ github.event.inputs.URL }}" \
+            --super-db "$GITHUB_WORKSPACE/Builder/super_size.json" \
+            --update-db \
+            --json-out "$GITHUB_WORKSPACE/payload_info.json"
+
           echo "=== payload_info.json ==="
           cat "$GITHUB_WORKSPACE/payload_info.json"
+
+          if ! git diff --quiet Builder/super_size.json; then
+            codename=$(jq -r '.device' "$GITHUB_WORKSPACE/payload_info.json")
+            ssize=$(jq -r '.device_size' "$GITHUB_WORKSPACE/payload_info.json")
+            echo "[INFO] Thêm thiết bị mới vào Builder/super_size.json: ${codename} (${ssize})"
+            git add Builder/super_size.json
+            git commit -m "super_size.json: add ${codename} (${ssize})"
+            git pull --rebase origin "${GITHUB_REF_NAME}" || true
+            git push origin "HEAD:${GITHUB_REF_NAME}" || echo "[WARN] Không thể push super_size.json, tiếp tục build..."
+          else
+            echo "[INFO] Builder/super_size.json đã có thiết bị này, không cần cập nhật."
+          fi
+
           
       - name: Download & Unpack
         run: |
