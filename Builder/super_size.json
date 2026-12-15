@@ -1,185 +1,246 @@
 {
   "alioth": {
-    "super_size": 9126805504
+    "super_size": 9126805504,
+    "super_size_gb": "8.5G"
   },
   "amethyst": {
-    "super_size": 9126805504
+    "super_size": 9126805504,
+    "super_size_gb": "8.5G"
   },
   "annibale": {
-    "super_size": 13421772800
+    "super_size": 13421772800,
+    "super_size_gb": "12.5G"
   },
   "aurora": {
-    "super_size": 9663676416
+    "super_size": 9663676416,
+    "super_size_gb": "9G"
   },
   "babylon": {
-    "super_size": 9663676416
+    "super_size": 9663676416,
+    "super_size_gb": "9G"
   },
   "brussels": {
-    "super_size": 11804868608
+    "super_size": 11804868608,
+    "super_size_gb": "10.99G"
   },
   "byron": {
-    "super_size": 14495514624
+    "super_size": 14495514624,
+    "super_size_gb": "13.5G"
   },
   "chenfeng": {
-    "super_size": 9126805504
+    "super_size": 9126805504,
+    "super_size_gb": "8.5G"
   },
   "creek": {
-    "super_size": 9126805504
+    "super_size": 9126805504,
+    "super_size_gb": "8.5G"
   },
   "cupid": {
-    "super_size": 9126805504
+    "super_size": 9126805504,
+    "super_size_gb": "8.5G"
   },
   "dada": {
-    "super_size": 11811160064
+    "super_size": 11811160064,
+    "super_size_gb": "11G"
   },
   "diting": {
-    "super_size": 9126805504
+    "super_size": 9126805504,
+    "super_size_gb": "8.5G"
   },
   "dizi": {
-    "super_size": 9126805504
+    "super_size": 9126805504,
+    "super_size_gb": "8.5G"
   },
   "flourite": {
-    "super_size": 10737418240
+    "super_size": 10737418240,
+    "super_size_gb": "10G"
   },
   "flute": {
-    "super_size": 12348030976
+    "super_size": 12348030976,
+    "super_size_gb": "11.5G"
   },
   "fuxi": {
-    "super_size": 9663676416
+    "super_size": 9663676416,
+    "super_size_gb": "9G"
   },
   "garnet": {
-    "super_size": 9663676416
+    "super_size": 9663676416,
+    "super_size_gb": "9G"
   },
   "goku": {
-    "super_size": 9663676416
+    "super_size": 9663676416,
+    "super_size_gb": "9G"
   },
   "guitar": {
-    "super_size": 9663676416
+    "super_size": 9663676416,
+    "super_size_gb": "9G"
   },
   "haotian": {
-    "super_size": 11811160064
+    "super_size": 11811160064,
+    "super_size_gb": "11G"
   },
   "hongkong": {
-    "super_size": 18784190464
+    "super_size": 18784190464,
+    "super_size_gb": "17.49G"
   },
   "houji": {
-    "super_size": 8321499136
+    "super_size": 8321499136,
+    "super_size_gb": "7.75G"
   },
   "ishtar": {
-    "super_size": 9663676416
+    "super_size": 9663676416,
+    "super_size_gb": "9G"
   },
   "kunzite": {
-    "super_size": 11811160064
+    "super_size": 11811160064,
+    "super_size_gb": "11G"
   },
   "lisa": {
-    "super_size": 9126805504
+    "super_size": 9126805504,
+    "super_size_gb": "8.5G"
   },
   "liuqin": {
-    "super_size": 9126805504
+    "super_size": 9126805504,
+    "super_size_gb": "8.5G"
   },
   "luming": {
-    "super_size": 11811160064
+    "super_size": 11811160064,
+    "super_size_gb": "11G"
   },
   "madrid": {
-    "super_size": 18784190464
+    "super_size": 18784190464,
+    "super_size_gb": "17.49G"
   },
   "manet": {
-    "super_size": 9126805504
+    "super_size": 9126805504,
+    "super_size_gb": "8.5G"
   },
   "marble": {
-    "super_size": 9663676416
+    "super_size": 9663676416,
+    "super_size_gb": "9G"
   },
   "mayfly": {
-    "super_size": 9126805504
+    "super_size": 9126805504,
+    "super_size_gb": "8.5G"
   },
   "miro": {
-    "super_size": 11811160064
+    "super_size": 11811160064,
+    "super_size_gb": "11G"
   },
   "mondrian": {
-    "super_size": 9126805504
+    "super_size": 9126805504,
+    "super_size_gb": "8.5G"
   },
   "munch": {
-    "super_size": 9126805504
+    "super_size": 9126805504,
+    "super_size_gb": "8.5G"
   },
   "muyu": {
-    "super_size": 11274289152
+    "super_size": 11274289152,
+    "super_size_gb": "10.5G"
   },
   "myron": {
-    "super_size": 14495514624
+    "super_size": 14495514624,
+    "super_size_gb": "13.5G"
   },
   "nezha": {
-    "super_size": 15300820992
+    "super_size": 15300820992,
+    "super_size_gb": "14.25G"
   },
   "nuwa": {
-    "super_size": 9663676416
+    "super_size": 9663676416,
+    "super_size_gb": "9G"
   },
   "onyx": {
-    "super_size": 11811160064
+    "super_size": 11811160064,
+    "super_size_gb": "11G"
   },
   "organ": {
-    "super_size": 12348030976
+    "super_size": 12348030976,
+    "super_size_gb": "11.5G"
   },
   "pandora": {
-    "super_size": 13421772800
+    "super_size": 13421772800,
+    "super_size_gb": "12.5G"
   },
   "peridot": {
-    "super_size": 9126805504
+    "super_size": 9126805504,
+    "super_size_gb": "8.5G"
   },
   "piano": {
-    "super_size": 13958643712
+    "super_size": 13958643712,
+    "super_size_gb": "13G"
   },
   "popsicle": {
-    "super_size": 13421772800
+    "super_size": 13421772800,
+    "super_size_gb": "12.5G"
   },
   "pudding": {
-    "super_size": 13421772800
+    "super_size": 13421772800,
+    "super_size_gb": "12.5G"
   },
   "ruan": {
-    "super_size": 9126805504
+    "super_size": 9126805504,
+    "super_size_gb": "8.5G"
   },
   "ruyi": {
-    "super_size": 9663676416
+    "super_size": 9663676416,
+    "super_size_gb": "9G"
   },
   "sheng": {
-    "super_size": 11811160064
+    "super_size": 11811160064,
+    "super_size_gb": "11G"
   },
   "shennong": {
-    "super_size": 8321499136
+    "super_size": 8321499136,
+    "super_size_gb": "7.75G"
   },
   "socrates": {
-    "super_size": 9663676416
+    "super_size": 9663676416,
+    "super_size_gb": "9G"
   },
   "spring": {
-    "super_size": 9663676416
+    "super_size": 9663676416,
+    "super_size_gb": "9G"
   },
   "thor": {
-    "super_size": 9126805504
+    "super_size": 9126805504,
+    "super_size_gb": "8.5G"
   },
   "uke": {
-    "super_size": 11274289152
+    "super_size": 11274289152,
+    "super_size_gb": "10.5G"
   },
   "unicorn": {
-    "super_size": 9126805504
+    "super_size": 9126805504,
+    "super_size_gb": "8.5G"
   },
   "vermeer": {
-    "super_size": 9663676416
+    "super_size": 9663676416,
+    "super_size_gb": "9G"
   },
   "xuanyuan": {
-    "super_size": 13421772800
+    "super_size": 13421772800,
+    "super_size_gb": "12.5G"
   },
   "yudi": {
-    "super_size": 11811160064
+    "super_size": 11811160064,
+    "super_size_gb": "11G"
   },
   "yupei": {
-    "super_size": 13958643712
+    "super_size": 13958643712,
+    "super_size_gb": "13G"
   },
   "zeus": {
-    "super_size": 9126805504
+    "super_size": 9126805504,
+    "super_size_gb": "8.5G"
   },
   "ziyi": {
-    "super_size": 9126805504
+    "super_size": 9126805504,
+    "super_size_gb": "8.5G"
   },
   "zorn": {
-    "super_size": 11811160064
+    "super_size": 11811160064,
+    "super_size_gb": "11G"
   }
 }
