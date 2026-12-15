@@ -1,4 +1,5 @@
 name: HyperMod_Fastboot_Corepatch (dsv)
+run-name: "HyperMod [${{ inputs.region }}] (${{ inputs.ext4 && 'ext4 RW' || 'erofs' }}) | ${{ inputs.URL }}"
 
 on:
   workflow_dispatch:
@@ -28,7 +29,148 @@ on:
         default: false
 
 jobs:
+  init:
+    name: "Init [${{ inputs.region }}]"
+    runs-on: ubuntu-latest
+    outputs:
+      device: ${{ steps.parse.outputs.device }}
+      version: ${{ steps.parse.outputs.version }}
+      mode: ${{ steps.parse.outputs.mode }}
+
+    steps:
+      - name: Parse Device & Version from URL
+        id: parse
+        run: |
+          set -e
+          URL="${{ github.event.inputs.URL }}"
+          MODE="${{ inputs.ext4 && 'ext4 RW' || 'erofs' }}"
+
+          python3 - "$URL" "$MODE" "$GITHUB_OUTPUT" <<'PY'
+          import os
+          import re
+          import sys
+          import urllib.parse
+          import urllib.request
+          import zipfile
+
+          url, mode, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
+          headers = {
+              "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36"
+          }
+
+          def norm_dev(raw: str) -> str:
+              s = raw.strip().split(",")[0].strip()
+              if not s:
+                  return ""
+              if any(c.isupper() for c in s):
+                  s = re.sub(
+                      r"(EEA|IN|RU|ID|TW|TR|JP|KR|LM|MX|ZA|CL|DC|VF|OR|TI|HG|TM)?Global$",
+                      "",
+                      s,
+                  )
+              return re.sub(r"[^a-z0-9_.-]", "", s.lower())
+
+          class RemoteZip:
+              def __init__(self, target_url: str):
+                  self.url = target_url
+                  self.size = 0
+                  self.pos = 0
+                  try:
+                      req = urllib.request.Request(target_url, headers=headers, method="HEAD")
+                      with urllib.request.urlopen(req, timeout=15) as r:
+                          self.url = r.geturl()
+                          self.size = int(r.headers.get("Content-Length", 0))
+                  except Exception:
+                      self.size = 0
+                  if self.size <= 0:
+                      req = urllib.request.Request(self.url, headers={**headers, "Range": "bytes=0-0"})
+                      with urllib.request.urlopen(req, timeout=15) as r:
+                          self.url = r.geturl()
+                          cr = r.headers.get("Content-Range", "")
+                          if "/" in cr and cr.rsplit("/", 1)[-1].strip().isdigit():
+                              self.size = int(cr.rsplit("/", 1)[-1].strip())
+                          if self.size <= 0:
+                              self.size = int(r.headers.get("Content-Length", 0))
+                  if self.size <= 0:
+                      raise ValueError("no size")
+
+              def read(self, n: int = -1) -> bytes:
+                  if n == -1:
+                      n = self.size - self.pos
+                  if n <= 0 or self.pos >= self.size:
+                      return b""
+                  end = min(self.pos + n - 1, self.size - 1)
+                  req = urllib.request.Request(self.url, headers={**headers, "Range": f"bytes={self.pos}-{end}"})
+                  with urllib.request.urlopen(req, timeout=15) as r:
+                      data = r.read()
+                  self.pos += len(data)
+                  return data
+
+              def seek(self, offset: int, whence: int = 0) -> int:
+                  if whence == 0:
+                      self.pos = offset
+                  elif whence == 1:
+                      self.pos += offset
+                  elif whence == 2:
+                      self.pos = self.size + offset
+                  return self.pos
+
+              def tell(self) -> int:
+                  return self.pos
+
+              def seekable(self) -> bool:
+                  return True
+
+          device = ""
+          try:
+              with zipfile.ZipFile(RemoteZip(url)) as zf:
+                  meta = "META-INF/com/android/metadata"
+                  if meta in zf.namelist():
+                      props = {}
+                      for line in zf.read(meta).decode("utf-8", errors="ignore").splitlines():
+                          if "=" in line:
+                              k, v = line.split("=", 1)
+                              props[k.strip()] = v.strip()
+                      if props.get("pre-device"):
+                          device = norm_dev(props["pre-device"])
+                      elif "/" in props.get("post-build", ""):
+                          parts = props["post-build"].split(":", 1)[0].split("/")
+                          if len(parts) >= 3:
+                              device = norm_dev(parts[2])
+          except Exception:
+              pass
+
+          fname = urllib.parse.unquote(os.path.basename(url.split("?", 1)[0]))
+          if not device:
+              m = re.match(r"^miui_([A-Za-z0-9]+)_", fname)
+              if m:
+                  device = norm_dev(m.group(1))
+              else:
+                  m = re.match(r"^([a-z0-9]+)[ _-](?:[a-z]+[-_])?(?:ota|recovery)", fname, re.I)
+                  if m:
+                      device = norm_dev(m.group(1))
+                  else:
+                      parts = fname.split("_")
+                      device = norm_dev(parts[1].split(".")[-1] if len(parts) > 1 else parts[0])
+          device = device or "unknown"
+
+          m_ver = re.search(r"(?:OS|V)[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\.[A-Z0-9]+", url)
+          if m_ver:
+              version = m_ver.group(0)
+          else:
+              segs = url.split("/")
+              version = segs[3].strip() if len(segs) > 3 else "unknown"
+
+          print(f"Parsed Device: {device} | Version: {version} | Mode: {mode}")
+          with open(out_path, "a", encoding="utf-8") as f:
+              f.write(f"device={device}\n")
+              f.write(f"version={version}\n")
+              f.write(f"mode={mode}\n")
+          PY
+
   build:
+    needs: init
+    name: "Build [${{ inputs.region }}] ${{ needs.init.outputs.device }} - ${{ needs.init.outputs.version }} (${{ needs.init.outputs.mode }})"
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -55,32 +197,12 @@ jobs:
       - name: prepareTheRequiredEnvironment
         run: |
           set -e
-          URL="${{ github.event.inputs.URL }}"
-          raw_fname=$(basename "${URL%%\?*}")
-          decoded_fname=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.unquote(sys.argv[1]))' "$raw_fname")
-
-          # Trích xuất version từ URL (ưu tiên mã OS... nếu có, fallback về segment thứ 4)
-          version_val=$(echo "$URL" | grep -oE 'OS[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\.[A-Z0-9]+' | head -n 1 || true)
-          if [ -z "$version_val" ]; then
-            version_val=$(echo "$URL" | cut -d'/' -f4)
-          fi
-          version_val=$(echo "$version_val" | tr -d '[:space:]')
-
-          # Trích xuất device sơ bộ từ tên file / URL (sẽ được payload_info.py xác thực lại ở bước sau)
-          if echo "$decoded_fname" | grep -qiE '^miui_[A-Za-z0-9]+_'; then
-            device_name=$(echo "$decoded_fname" | sed -E 's/^miui_([A-Za-z0-9]+)_.*/\1/')
-          elif echo "$decoded_fname" | grep -qiE '^[a-z0-9_-]+[-_](ota|global-ota|recovery)'; then
-            device_name=$(echo "$decoded_fname" | sed -E 's/^([a-z0-9]+)[ _-].*/\1/')
-          else
-            device_name=$(echo "$decoded_fname" | cut -d'_' -f2 | cut -d'.' -f2)
-          fi
-
-          device_name=$(echo "$device_name" | tr '[:upper:]' '[:lower:]' | sed -E 's/(eea|in|ru|id|tw|tr|jp|kr)?global$//' | tr -cd 'a-z0-9_-')
-          [ -n "$device_name" ] || device_name="unknown"
+          device_name="${{ needs.init.outputs.device }}"
+          version_val="${{ needs.init.outputs.version }}"
 
           echo "version=$version_val" >> "$GITHUB_ENV"
           echo "device=$device_name" >> "$GITHUB_ENV"
-          echo "Device name: $device_name | Version: $version_val"
+          echo "Device name: $device_name | Version: $version_val | Region: ${{ github.event.inputs.region }}"
 
           sudo apt-get update -y
           sudo apt-get install -y software-properties-common
@@ -107,12 +229,18 @@ jobs:
             echo "[INFO] Confirmed device name: $detected_dev"
           fi
 
+          ssize_bytes=$(jq -r '.device_size // 0' "$GITHUB_WORKSPACE/payload_info.json")
+          ssize_gb=$(jq -r '.device_size_gb // empty' "$GITHUB_WORKSPACE/payload_info.json")
+          if [ -z "$ssize_gb" ] && [ "$ssize_bytes" -gt 0 ]; then
+            ssize_gb=$(python3 -c "print(f'{$ssize_bytes / (1024**3):.2f}'.rstrip('0').rstrip('.') + 'G')")
+          fi
+          echo "super_size_gb=$ssize_gb" >> "$GITHUB_ENV"
+
           if ! git diff --quiet Builder/super_size.json; then
             codename=$(jq -r '.device' "$GITHUB_WORKSPACE/payload_info.json")
-            ssize=$(jq -r '.device_size' "$GITHUB_WORKSPACE/payload_info.json")
-            echo "[INFO] Thêm thiết bị mới vào Builder/super_size.json: ${codename} (${ssize})"
+            echo "[INFO] Thêm thiết bị mới vào Builder/super_size.json: ${codename} (${ssize_bytes} / ${ssize_gb})"
             git add Builder/super_size.json
-            git commit -m "super_size.json: add ${codename} (${ssize})"
+            git commit -m "super_size.json: add ${codename} (${ssize_gb})"
             git pull --rebase origin "${GITHUB_REF_NAME}" || true
             git push origin "HEAD:${GITHUB_REF_NAME}" || echo "[WARN] Không thể push super_size.json, tiếp tục build..."
           else
@@ -121,31 +249,31 @@ jobs:
 
       - name: Download & Unpack
         run: |
-          sudo bash "$GITHUB_WORKSPACE"/Builder/scripts/unpack.sh "${{ github.event.inputs.URL }}" "${{ env.device }}" "$GITHUB_WORKSPACE"
+          sudo bash "$GITHUB_WORKSPACE/Builder/scripts/unpack.sh" "${{ github.event.inputs.URL }}" "${{ env.device }}" "$GITHUB_WORKSPACE"
 
       - name: Modify Product
         run: |
-          sudo bash "$GITHUB_WORKSPACE"/Builder/scripts/product.sh "${{ env.device }}" "$GITHUB_WORKSPACE" "${{ github.event.inputs.region }}"
+          sudo bash "$GITHUB_WORKSPACE/Builder/scripts/product.sh" "${{ env.device }}" "$GITHUB_WORKSPACE" "${{ github.event.inputs.region }}"
 
       - name: Modify System_ext
         run: |
-          sudo bash "$GITHUB_WORKSPACE"/Builder/scripts/system_ext.sh "${{ env.device }}" "$GITHUB_WORKSPACE"
+          sudo bash "$GITHUB_WORKSPACE/Builder/scripts/system_ext.sh" "${{ env.device }}" "$GITHUB_WORKSPACE" "${{ github.event.inputs.region }}"
 
       - name: Modify Vendor
         run: |
-          sudo bash "$GITHUB_WORKSPACE"/Builder/scripts/vendor.sh "${{ env.device }}" "$GITHUB_WORKSPACE" "${{ github.event.inputs.ext4 }}"
+          sudo bash "$GITHUB_WORKSPACE/Builder/scripts/vendor.sh" "${{ env.device }}" "$GITHUB_WORKSPACE" "${{ github.event.inputs.ext4 }}"
 
       - name: Patch Framework
         run: |
-          sudo bash "$GITHUB_WORKSPACE"/Builder/scripts/patch.sh "${{ env.device }}" "$GITHUB_WORKSPACE" "${{ github.event.inputs.core }}"
+          sudo bash "$GITHUB_WORKSPACE/Builder/scripts/patch.sh" "${{ env.device }}" "$GITHUB_WORKSPACE" "${{ github.event.inputs.core }}"
 
 #      - name: Patch Boot
 #        run: |
-#          sudo bash "$GITHUB_WORKSPACE"/Builder/scripts/patchBOOT.sh "${{ env.device }}" "$GITHUB_WORKSPACE"
+#          sudo bash "$GITHUB_WORKSPACE/Builder/scripts/patchBOOT.sh" "${{ env.device }}" "$GITHUB_WORKSPACE"
 
       - name: Repack
         run: |
-          sudo bash "$GITHUB_WORKSPACE"/Builder/scripts/repack.sh "${{ env.device }}" "$GITHUB_WORKSPACE" "${{ github.event.inputs.ext4 }}" "${{ github.event.inputs.URL }}"
+          sudo bash "$GITHUB_WORKSPACE/Builder/scripts/repack.sh" "${{ env.device }}" "$GITHUB_WORKSPACE" "${{ github.event.inputs.ext4 }}" "${{ github.event.inputs.URL }}"
 
       - name: gofile upload
         run: |
@@ -160,7 +288,6 @@ jobs:
           sudo mv -f "$src_zip" "$dst_zip"
           sudo chmod +x "$GITHUB_WORKSPACE/Builder/scripts/upload.sh"
           sudo bash "$GITHUB_WORKSPACE/Builder/scripts/upload.sh" "$dst_zip" "$GITHUB_ENV" || true
-
 
       - name: release split & info
         run: |
@@ -211,7 +338,7 @@ jobs:
           ls -lh "$GITHUB_WORKSPACE/GithubRelease"
 
           cd "$GITHUB_WORKSPACE"
-          build_mode=$([[ "${{ github.event.inputs.ext4 }}" == "true" ]] && echo "ext4 RW" || echo "erofs")
+          build_mode="${{ needs.init.outputs.mode }}"
           dl_link="${DOWNLOAD_LINK:-Không có link}"
 
           {
@@ -222,6 +349,7 @@ jobs:
             echo "- Device: ${{ env.device }}"
             echo "- Version: ${{ env.version }}"
             echo "- Region: ${{ github.event.inputs.region }}"
+            echo "- Super Size: ${{ env.super_size_gb }}"
             echo "- Core Patch: ${{ github.event.inputs.core }}"
             echo "- Build: $build_mode"
             echo ""
@@ -232,6 +360,18 @@ jobs:
             echo "- GitHub Release: $split_note"
           } > new_changelog.md
 
+          {
+            echo "### Build Summary"
+            echo "| Mục | Thông tin |"
+            echo "| :--- | :--- |"
+            echo "| **Device** | \`${{ env.device }}\` |"
+            echo "| **Region** | **${{ github.event.inputs.region }}** |"
+            echo "| **Version** | \`${{ env.version }}\` |"
+            echo "| **Build Mode** | \`$build_mode\` |"
+            echo "| **Core Patch** | \`${{ github.event.inputs.core }}\` |"
+            echo "| **Super Size** | \`${{ env.super_size_gb }}\` |"
+            echo "| **Gofile** | $dl_link |"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Release (Reliable Sequential)
         env:
@@ -239,16 +379,14 @@ jobs:
         run: |
           set -e
           TAG="${{ env.device }}_${{ env.version }}"
-          TITLE="${{ env.device }}_HyperMod"
+          TITLE="${{ env.device }} [${{ github.event.inputs.region }}] HyperMod"
 
-          # Tạo release nếu chưa có, hoặc cập nhật notes nếu đã tồn tại
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --title "$TITLE" --notes-file "$GITHUB_WORKSPACE/new_changelog.md" --latest
           else
             gh release edit "$TAG" --title "$TITLE" --notes-file "$GITHUB_WORKSPACE/new_changelog.md" --latest
           fi
 
-          # Upload tuần tự từng file một kèm cơ chế retry 3 lần để không bao giờ rớt .001
           for file in "$GITHUB_WORKSPACE/GithubRelease/"*; do
             [ -f "$file" ] || continue
             fname=$(basename "$file")
