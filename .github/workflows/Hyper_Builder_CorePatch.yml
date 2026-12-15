@@ -56,8 +56,28 @@ jobs:
         run: |
           set -e
           URL="${{ github.event.inputs.URL }}"
-          device_name=$(basename "$URL" | cut -d'_' -f2 | cut -d'.' -f2)
-          version_val=$(echo "$URL" | cut -d'/' -f4)
+          raw_fname=$(basename "${URL%%\?*}")
+          decoded_fname=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.unquote(sys.argv[1]))' "$raw_fname")
+
+          # Trích xuất version từ URL (ưu tiên mã OS... nếu có, fallback về segment thứ 4)
+          version_val=$(echo "$URL" | grep -oE 'OS[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\.[A-Z0-9]+' | head -n 1 || true)
+          if [ -z "$version_val" ]; then
+            version_val=$(echo "$URL" | cut -d'/' -f4)
+          fi
+          version_val=$(echo "$version_val" | tr -d '[:space:]')
+
+          # Trích xuất device sơ bộ từ tên file / URL (sẽ được payload_info.py xác thực lại ở bước sau)
+          if echo "$decoded_fname" | grep -qiE '^miui_[A-Za-z0-9]+_'; then
+            device_name=$(echo "$decoded_fname" | sed -E 's/^miui_([A-Za-z0-9]+)_.*/\1/')
+          elif echo "$decoded_fname" | grep -qiE '^[a-z0-9_-]+[-_](ota|global-ota|recovery)'; then
+            device_name=$(echo "$decoded_fname" | sed -E 's/^([a-z0-9]+)[ _-].*/\1/')
+          else
+            device_name=$(echo "$decoded_fname" | cut -d'_' -f2 | cut -d'.' -f2)
+          fi
+
+          device_name=$(echo "$device_name" | tr '[:upper:]' '[:lower:]' | sed -E 's/(eea|in|ru|id|tw|tr|jp|kr)?global$//' | tr -cd 'a-z0-9_-')
+          [ -n "$device_name" ] || device_name="unknown"
+
           echo "version=$version_val" >> "$GITHUB_ENV"
           echo "device=$device_name" >> "$GITHUB_ENV"
           echo "Device name: $device_name | Version: $version_val"
@@ -81,6 +101,12 @@ jobs:
           echo "=== payload_info.json ==="
           cat "$GITHUB_WORKSPACE/payload_info.json"
 
+          detected_dev=$(jq -r '.device // empty' "$GITHUB_WORKSPACE/payload_info.json")
+          if [ -n "$detected_dev" ]; then
+            echo "device=$detected_dev" >> "$GITHUB_ENV"
+            echo "[INFO] Confirmed device name: $detected_dev"
+          fi
+
           if ! git diff --quiet Builder/super_size.json; then
             codename=$(jq -r '.device' "$GITHUB_WORKSPACE/payload_info.json")
             ssize=$(jq -r '.device_size' "$GITHUB_WORKSPACE/payload_info.json")
@@ -93,7 +119,6 @@ jobs:
             echo "[INFO] Builder/super_size.json đã có thiết bị này, không cần cập nhật."
           fi
 
-          
       - name: Download & Unpack
         run: |
           sudo bash "$GITHUB_WORKSPACE"/Builder/scripts/unpack.sh "${{ github.event.inputs.URL }}" "${{ env.device }}" "$GITHUB_WORKSPACE"
@@ -121,7 +146,7 @@ jobs:
       - name: Repack
         run: |
           sudo bash "$GITHUB_WORKSPACE"/Builder/scripts/repack.sh "${{ env.device }}" "$GITHUB_WORKSPACE" "${{ github.event.inputs.ext4 }}" "${{ github.event.inputs.URL }}"
-          
+
       - name: gofile upload
         run: |
           set -e
@@ -226,7 +251,7 @@ jobs:
             [ -f "$file" ] || continue
             fname=$(basename "$file")
             echo "[INFO] Đang upload: $fname ($(du -h "$file" | cut -f1))..."
-            
+
             success=false
             for attempt in 1 2 3; do
               if gh release upload "$TAG" "$file" --clobber; then
