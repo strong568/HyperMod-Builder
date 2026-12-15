@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# - extended with metadata device detection, JSON output & super_size.json sync
+# - extended with metadata device detection, JSON output & super_size.json sync (with GiB)
 
 import argparse
 import json
@@ -25,6 +25,14 @@ _PAYLOAD_MAGIC = b"CrAU"
 _HEADERS = {
     "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 }
+
+
+def _format_gb(size_bytes: int) -> str:
+    if size_bytes <= 0:
+        return "0G"
+    gb = size_bytes / _GIB
+    text = f"{gb:.2f}".rstrip("0").rstrip(".")
+    return f"{text}G"
 
 
 class RemoteZipFile:
@@ -241,6 +249,7 @@ def extract_manifest_info(manifest_bytes: bytes) -> Optional[Dict[str, Any]]:
         "block_size": block_size,
         "payload_device_size": device_size,
         "device_size": device_size,
+        "device_size_gb": _format_gb(device_size),
         "groups": parsed_groups,
     }
 
@@ -249,7 +258,6 @@ def _normalize_codename(raw: str) -> str:
     s = raw.strip().split(",")[0].strip()
     if not s:
         return ""
-    # Nếu dạng MUNCHEEAGlobal / MUNCHGlobal (từ tên file) -> bỏ hậu tố vùng
     if any(c.isupper() for c in s):
         s = re.sub(
             r"(EEA|IN|RU|ID|TW|TR|JP|KR|LM|MX|ZA|CL|DC|VF|OR|TI|HG|TM)?Global$",
@@ -274,13 +282,11 @@ def _extract_device_from_zip(zf: zipfile.ZipFile) -> str:
             k, v = line.split("=", 1)
             props[k.strip()] = v.strip()
 
-    # Ưu tiên pre-device (ví dụ: pre-device=munch)
     if props.get("pre-device"):
         dev = _normalize_codename(props["pre-device"])
         if dev:
             return dev
 
-    # Fallback sang post-build (Brand/Product/Device:AndroidVer/...)
     post_build = props.get("post-build", "")
     if "/" in post_build:
         left = post_build.split(":", 1)[0]
@@ -293,11 +299,9 @@ def _extract_device_from_zip(zf: zipfile.ZipFile) -> str:
 
 def _guess_device_from_target(target: str) -> str:
     fname = os.path.basename(target.split("?", 1)[0])
-    # Dạng miui_MUNCH_OS1.0...zip hoặc miui_MUNCHGlobal_OS1.0...zip
     m = re.match(r"^miui_([A-Za-z0-9]+)_", fname)
     if m:
         return _normalize_codename(m.group(1))
-    # Dạng munch-ota_full-OS2.0...zip
     m = re.match(r"^([a-z0-9_]+)-ota_", fname, re.IGNORECASE)
     if m:
         return _normalize_codename(m.group(1))
@@ -338,6 +342,16 @@ def _process_local(path: str) -> Tuple[bytes, str]:
         return parse_payload_file(f), ""
 
 
+def _save_super_db(db_path: str, db: Dict[str, Any]) -> None:
+    for entry in db.values():
+        if isinstance(entry, dict) and isinstance(entry.get("super_size"), int):
+            entry["super_size_gb"] = _format_gb(entry["super_size"])
+    os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
+    with open(db_path, "w", encoding="utf-8") as f:
+        json.dump(db, f, indent=2, sort_keys=True)
+        f.write("\n")
+
+
 def sync_super_db(
     db_path: str,
     device: str,
@@ -368,11 +382,15 @@ def sync_super_db(
             result["db_status"] = "matched"
             result["super_size_source"] = "super_size.json"
             result["final_device_size"] = db_size
+            if update_db and existing.get("super_size_gb") != _format_gb(db_size):
+                _save_super_db(db_path, db)
+                result["db_updated"] = True
         elif force_update and update_db and payload_size > 0:
-            db[device] = {"super_size": payload_size}
-            with open(db_path, "w", encoding="utf-8") as f:
-                json.dump(db, f, indent=2, sort_keys=True)
-                f.write("\n")
+            db[device] = {
+                "super_size": payload_size,
+                "super_size_gb": _format_gb(payload_size),
+            }
+            _save_super_db(db_path, db)
             result["db_status"] = f"overwritten (old={db_size}, new={payload_size})"
             result["db_updated"] = True
             result["super_size_source"] = "payload.bin"
@@ -381,13 +399,16 @@ def sync_super_db(
             result["db_status"] = f"mismatch (json={db_size}, payload={payload_size})"
             result["super_size_source"] = "super_size.json"
             result["final_device_size"] = db_size
+            if update_db and existing.get("super_size_gb") != _format_gb(db_size):
+                _save_super_db(db_path, db)
+                result["db_updated"] = True
     else:
         if update_db and payload_size > 0:
-            db[device] = {"super_size": payload_size}
-            os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
-            with open(db_path, "w", encoding="utf-8") as f:
-                json.dump(db, f, indent=2, sort_keys=True)
-                f.write("\n")
+            db[device] = {
+                "super_size": payload_size,
+                "super_size_gb": _format_gb(payload_size),
+            }
+            _save_super_db(db_path, db)
             result["db_status"] = "added"
             result["db_updated"] = True
         else:
@@ -430,7 +451,7 @@ def print_manifest(info: Dict[str, Any]) -> None:
     print(f"\nArchitecture:\n> {info['architecture']}")
     print(
         f"\nSuper Device Size ({info.get('super_size_source', 'payload.bin')}):\n"
-        f"> {info['device_size'] / _GIB:.2f} GiB ({info['device_size']})"
+        f"> {info['device_size_gb']} ({info['device_size']})"
     )
     if info.get("db_status"):
         print(f"\nsuper_size.json status:\n> {info['db_status']}")
@@ -439,7 +460,7 @@ def print_manifest(info: Dict[str, Any]) -> None:
     groups = info.get("groups", [])
     for i, g in enumerate(groups):
         print(f"\nGroup:\n> {g['name']}")
-        print(f"\nMax Group Size:\n> {g['size'] / _GIB:.2f} GiB ({g['size']})")
+        print(f"\nMax Group Size:\n> {_format_gb(g['size'])} ({g['size']})")
         if g["partitions"]:
             print("\nPartitions:\n> " + "\n> ".join(g["partitions"]))
         if i < len(groups) - 1:
@@ -512,6 +533,7 @@ def main() -> None:
                     force_update=args.force_update,
                 )
                 info["device_size"] = sync_res["final_device_size"]
+                info["device_size_gb"] = _format_gb(sync_res["final_device_size"])
                 info["super_size_source"] = sync_res["super_size_source"]
                 info["db_status"] = sync_res["db_status"]
                 info["db_updated"] = sync_res["db_updated"]
