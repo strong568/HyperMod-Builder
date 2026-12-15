@@ -1,5 +1,5 @@
 name: HyperMod_Fastboot_Corepatch (dsv)
-run-name: "HyperMod [${{ inputs.region }}] (${{ inputs.ext4 && 'ext4 RW' || 'erofs' }}) | ${{ inputs.URL }}"
+run-name: "HyperMod [${{ inputs.region }}] (${{ inputs.ext4 && 'ext4 RW' || 'erofs' }}${{ inputs.dfe && ' + DFE' || '' }}) | ${{ inputs.URL }}"
 
 on:
   workflow_dispatch:
@@ -27,6 +27,10 @@ on:
         description: 'Create ext4 images'
         type: boolean
         default: false
+      dfe:
+        description: 'Disable Force Encryption (DFE) -avb remove'
+        type: boolean
+        default: false
 
 jobs:
   init:
@@ -43,7 +47,7 @@ jobs:
         run: |
           set -e
           URL="${{ github.event.inputs.URL }}"
-          MODE="${{ inputs.ext4 && 'ext4 RW' || 'erofs' }}"
+          MODE="${{ inputs.ext4 && 'ext4 RW' || 'erofs' }}${{ inputs.dfe && ' + DFE' || '' }}"
 
           python3 - "$URL" "$MODE" "$GITHUB_OUTPUT" <<'PY'
           import os
@@ -202,14 +206,14 @@ jobs:
 
           echo "version=$version_val" >> "$GITHUB_ENV"
           echo "device=$device_name" >> "$GITHUB_ENV"
-          echo "Device name: $device_name | Version: $version_val | Region: ${{ github.event.inputs.region }}"
+          echo "Device name: $device_name | Version: $version_val | Region: ${{ github.event.inputs.region }} | DFE: ${{ github.event.inputs.dfe }}"
 
           sudo apt-get update -y
           sudo apt-get install -y software-properties-common
           sudo add-apt-repository -y universe
           sudo apt-get update -y
           sudo apt-get install -y --no-install-recommends \
-            python3 aria2 p7zip-full zstd dos2unix e2fsprogs android-sdk-libsparse-utils jq curl unzip
+            python3 aria2 p7zip-full zstd dos2unix e2fsprogs android-sdk-libsparse-utils jq curl unzip cpio
 
       - name: Read Payload Super Info & Sync super_size.json
         run: |
@@ -258,14 +262,14 @@ jobs:
       - name: Modify mi_ext
         run: |
           sudo bash "$GITHUB_WORKSPACE/Builder/scripts/mi_ext.sh" "${{ env.device }}" "$GITHUB_WORKSPACE" "${{ github.event.inputs.region }}" "${{ github.event.inputs.ext4 }}"
-       
+
       - name: Modify System_ext
         run: |
           sudo bash "$GITHUB_WORKSPACE/Builder/scripts/system_ext.sh" "${{ env.device }}" "$GITHUB_WORKSPACE" "${{ github.event.inputs.region }}"
 
       - name: Modify Vendor
         run: |
-          sudo bash "$GITHUB_WORKSPACE/Builder/scripts/vendor.sh" "${{ env.device }}" "$GITHUB_WORKSPACE" "${{ github.event.inputs.ext4 }}"
+          sudo bash "$GITHUB_WORKSPACE/Builder/scripts/vendor.sh" "${{ env.device }}" "$GITHUB_WORKSPACE" "${{ github.event.inputs.ext4 }}" "${{ github.event.inputs.dfe }}"
 
       - name: Patch Framework
         run: |
@@ -355,6 +359,7 @@ jobs:
             echo "- Region: ${{ github.event.inputs.region }}"
             echo "- Super Size: ${{ env.super_size_gb }}"
             echo "- Core Patch: ${{ github.event.inputs.core }}"
+            echo "- DFE (Disable Force Encryption): ${{ github.event.inputs.dfe }}"
             echo "- Build: $build_mode"
             echo ""
             echo "## Download Link"
@@ -373,6 +378,7 @@ jobs:
             echo "| **Version** | \`${{ env.version }}\` |"
             echo "| **Build Mode** | \`$build_mode\` |"
             echo "| **Core Patch** | \`${{ github.event.inputs.core }}\` |"
+            echo "| **DFE** | \`${{ github.event.inputs.dfe }}\` |"
             echo "| **Super Size** | \`${{ env.super_size_gb }}\` |"
             echo "| **Gofile** | $dl_link |"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -383,7 +389,7 @@ jobs:
         run: |
           set -e
           TAG="${{ env.device }}_${{ env.version }}"
-          TITLE="${{ env.device }} [${{ github.event.inputs.region }}] HyperMod"
+          TITLE="${{ env.device }} [${{ github.event.inputs.region }}] (${{ needs.init.outputs.mode }}) HyperMod"
 
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --title "$TITLE" --notes-file "$GITHUB_WORKSPACE/new_changelog.md" --latest
