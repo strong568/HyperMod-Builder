@@ -150,16 +150,17 @@ jobs:
       - name: gofile upload
         run: |
           set -e
-          src_zip="${{ github.workspace }}/zip/${{ env.device }}_fastboot.zip"
-          dst_zip="${{ github.workspace }}/zip/${{ env.device }}${{ env.version }}-HyperMod-fastboot.zip"
+          src_zip="$GITHUB_WORKSPACE/zip/${{ env.device }}_fastboot.zip"
+          dst_zip="$GITHUB_WORKSPACE/zip/${{ env.device }}${{ env.version }}-HyperMod-fastboot.zip"
           if [ ! -f "$src_zip" ]; then
             echo "[ERROR] Không tìm thấy file zip đầu ra: $src_zip"
-            ls -la "${{ github.workspace }}/zip" 2>/dev/null || true
+            ls -la "$GITHUB_WORKSPACE/zip" 2>/dev/null || true
             exit 1
           fi
           sudo mv -f "$src_zip" "$dst_zip"
           sudo chmod +x "$GITHUB_WORKSPACE/Builder/scripts/upload.sh"
           sudo bash "$GITHUB_WORKSPACE/Builder/scripts/upload.sh" "$dst_zip" "$GITHUB_ENV" || true
+
 
       - name: release split & info
         run: |
@@ -167,7 +168,7 @@ jobs:
           sudo rm -rf "$GITHUB_WORKSPACE/GithubRelease" "$GITHUB_WORKSPACE/boot_pkg"
           mkdir -p "$GITHUB_WORKSPACE/GithubRelease" "$GITHUB_WORKSPACE/boot_pkg"
           zip_name="${{ env.device }}${{ env.version }}-HyperMod-fastboot.zip"
-          dst_zip="${{ github.workspace }}/zip/$zip_name"
+          dst_zip="$GITHUB_WORKSPACE/zip/$zip_name"
           boot_zip_name="${{ env.device }}_${{ env.version }}_boot_dtbo_vendor_boot.zip"
           split_note=""
           boot_note=""
@@ -200,7 +201,7 @@ jobs:
             else
               echo "[INFO] File ZIP (${zip_size_mb}MB) > 1500MB, đang chia nhỏ mỗi phần 1500MB..."
               sudo split -b 1500M --numeric-suffixes=1 -a 3 "$dst_zip" "$GITHUB_WORKSPACE/GithubRelease/${zip_name}."
-              sudo rm -f "$dst_zip"
+              sudo rm -f "$dst_zip" || sudo rm -rf "$dst_zip" || true
               split_note="File được chia thành nhiều phần 1.5GB (\`${zip_name}.001\`, \`.002\`, ...). Tải đủ tất cả các phần vào cùng thư mục rồi giải nén từ file \`.001\` bằng 7-Zip / ZArchiver / MT Manager (hoặc ghép lại: \`cat ${zip_name}.* > ${zip_name}\`)."
             fi
           fi
@@ -230,6 +231,7 @@ jobs:
             echo "- Boot / DTBO / Vendor Boot: $boot_note"
             echo "- GitHub Release: $split_note"
           } > new_changelog.md
+
 
       - name: Upload Release (Reliable Sequential)
         env:
