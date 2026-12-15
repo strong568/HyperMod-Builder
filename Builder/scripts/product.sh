@@ -3,6 +3,7 @@
 DEVICE="$1"
 WORKSPACE="$2"
 REGION="${3:-ALL}"
+EXT4="${4:-false}"
 
 RED='\033[1;31m'
 YELLOW='\033[1;33m'
@@ -28,7 +29,7 @@ if ! command -v aapt &> /dev/null; then
     fi
 fi
 
-echo -e "${YELLOW}- modifying product (Region: ${REGION})${NC}"
+echo -e "${YELLOW}- modifying product (Region: ${REGION}, EXT4: ${EXT4})${NC}"
 
 if [ "$REGION" == "CN" ]; then
   if [[ -f "${WORKSPACE}/Builder/apps/gboard.apk" ]]; then
@@ -353,6 +354,36 @@ for dir in "${dirs[@]}"; do
         fi
     done
 done
+
+# Bước 3: Nếu build ext4, quét và di chuyển thư mục NFC từ product/pangu/system/{app,priv-app} ra product/{app,priv-app}
+if [[ "$EXT4" == "true" ]]; then
+    PRODUCT_DIR="${WORKSPACE}/${DEVICE}/images/product"
+    PANGU_SYS="${PRODUCT_DIR}/pangu/system"
+    moved_nfc=0
+
+    echo -e "${YELLOW}- [EXT4] Scanning NFC apps in product/pangu/system...${NC}"
+    for sub in app priv-app; do
+        src_root="${PANGU_SYS}/${sub}"
+        dst_root="${PRODUCT_DIR}/${sub}"
+        [ -d "$src_root" ] || continue
+
+        while IFS= read -r -d '' nfc_dir; do
+            nfc_name=$(basename "$nfc_dir")
+            sudo mkdir -p "$dst_root"
+            if [ -e "${dst_root}/${nfc_name}" ]; then
+                echo -e "${YELLOW}  [OVERWRITE] Replacing existing product/${sub}/${nfc_name}${NC}"
+                sudo rm -rf "${dst_root}/${nfc_name}"
+            fi
+            sudo mv "$nfc_dir" "${dst_root}/${nfc_name}"
+            echo -e "${GREEN}  [MOVED] product/pangu/system/${sub}/${nfc_name} -> product/${sub}/${nfc_name}${NC}"
+            moved_nfc=$(( moved_nfc + 1 ))
+        done < <(find "$src_root" -mindepth 1 -maxdepth 1 -type d -iname "*nfc*" -print0)
+    done
+
+    if [ "$moved_nfc" -eq 0 ]; then
+        echo -e "${YELLOW}- [EXT4] Không tìm thấy thư mục NFC nào trong product/pangu/system/{app,priv-app}.${NC}"
+    fi
+fi
 
 ls -alh "${WORKSPACE}/${DEVICE}/images/product/data-app/" 2>/dev/null || true
 ls -alh "${WORKSPACE}/${DEVICE}/images/product/app/" 2>/dev/null || true

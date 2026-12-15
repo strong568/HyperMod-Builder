@@ -3,6 +3,7 @@
 DEVICE="$1"
 WORKSPACE="$2"
 REGION="${3:-ALL}"
+EXT4="${4:-false}"
 
 RED='\033[1;31m'
 YELLOW='\033[1;33m'
@@ -11,9 +12,10 @@ GREEN='\033[1;32m'
 NC='\033[0m'
 
 MI_EXT_DIR="${WORKSPACE}/${DEVICE}/images/mi_ext"
+PRODUCT_DIR="${WORKSPACE}/${DEVICE}/images/product"
 
 if [ ! -d "$MI_EXT_DIR" ]; then
-    echo -e "${YELLOW}- Không có thư mục mi_ext, bỏ qua bước xóa app mi_ext.${NC}"
+    echo -e "${YELLOW}- Không có thư mục mi_ext, bỏ qua bước xử lý mi_ext.${NC}"
     exit 0
 fi
 
@@ -23,7 +25,7 @@ if ! command -v aapt &> /dev/null && [ -f "$AAPT_PATH" ]; then
     export PATH="$PATH:$(dirname "$AAPT_PATH")"
 fi
 
-echo -e "${YELLOW}- modifying mi_ext (Region: ${REGION})${NC}"
+echo -e "${YELLOW}- modifying mi_ext (Region: ${REGION}, EXT4: ${EXT4})${NC}"
 
 debloat_keywords_cn=(
     "VoiceTrigger" "VoiceAssist" "UPTsmService" "Sogou" "PaymentService"
@@ -110,7 +112,6 @@ else
     unwanted_apps=("${unwanted_apps_cn[@]}" "${unwanted_apps_global[@]}")
 fi
 
-# Các thư mục chứa app phổ biến trong mi_ext trên HyperOS
 dirs=(
     "product/app"
     "product/priv-app"
@@ -160,7 +161,7 @@ for rel_dir in "${dirs[@]}"; do
     done
 done
 
-# Bước 2: Quét thêm bằng aapt để bắt triệt để theo package name (nếu có aapt)
+# Bước 2: Quét thêm bằng aapt để xóa theo package name
 if command -v aapt &> /dev/null; then
     for rel_dir in "${dirs[@]}"; do
         target_dir="${MI_EXT_DIR}/${rel_dir}"
@@ -187,11 +188,96 @@ else
     echo -e "${YELLOW}[WARN] Không tìm thấy aapt, chỉ xóa mi_ext theo từ khóa thư mục.${NC}"
 fi
 
-echo -e "${BLUE}- Remaining apps in mi_ext:${NC}"
-for rel_dir in "${dirs[@]}"; do
-    if [ -d "${MI_EXT_DIR}/${rel_dir}" ]; then
-        echo "--- mi_ext/${rel_dir} ---"
-        ls -alh "${MI_EXT_DIR}/${rel_dir}/" 2>/dev/null || true
+# Bước 3 (EXT4): Di chuyển file từ mi_ext sang product (SoutaEver logic + bỏ qua app rỗng) và xóa init.miui.mi_ext.rc
+move_files() {
+    local src="$1"
+    local dest="$2"
+    [ -d "$src" ] || return 0
+    sudo mkdir -p "$dest"
+
+    local item name
+    for item in "$src"/*; do
+        [ -e "$item" ] || continue
+        name=$(basename "$item")
+        [[ "$name" == ".replace" ]] && { sudo rm -f "$item"; continue; }
+
+        if [ -d "$item" ]; then
+            if [ -z "$(ls -A "$item" 2>/dev/null)" ]; then
+                echo -e "${YELLOW}- [SKIP EMPTY] ${item}${NC}"
+                sudo rm -rf "$item"
+                continue
+            fi
+            sudo mkdir -p "${dest}/${name}"
+            sudo cp -af "${item}/." "${dest}/${name}/"
+            sudo rm -rf "$item"
+        else
+            sudo mv -f "$item" "${dest}/${name}"
+        fi
+    done
+    echo -e "${GREEN}- Moved: ${src#${MI_EXT_DIR}/} -> ${dest#${PRODUCT_DIR}/}${NC}"
+}
+
+move_apps_skip_empty() {
+    local src="$1"
+    local dest="$2"
+    [ -d "$src" ] || return 0
+    sudo mkdir -p "$dest"
+
+    local item name
+    for item in "$src"/*; do
+        [ -e "$item" ] || continue
+        name=$(basename "$item")
+
+        if [ -d "$item" ]; then
+            # Bỏ qua thư mục rỗng, chỉ có .replace, hoặc không có file .apk > 0 byte
+            if ! find -L "$item" -type f -name "*.apk" -size +0c 2>/dev/null | grep -q .; then
+                echo -e "${YELLOW}- [SKIP EMPTY APP] Bỏ qua app rỗng: mi_ext/${src#${MI_EXT_DIR}/}/${name}${NC}"
+                sudo rm -rf "$item"
+                continue
+            fi
+            sudo find "$item" -type f -name ".replace" -delete 2>/dev/null || true
+            [ -e "${dest}/${name}" ] && sudo rm -rf "${dest}/${name}"
+            sudo mv "$item" "${dest}/${name}"
+            echo -e "${GREEN}- [MOVED APP] ${name} -> product/${dest#${PRODUCT_DIR}/}/${name}${NC}"
+        elif [ -f "$item" ]; then
+            if [ ! -s "$item" ] || [[ "$name" == ".replace" ]]; then
+                echo -e "${YELLOW}- [SKIP EMPTY FILE] ${item}${NC}"
+                sudo rm -f "$item"
+                continue
+            fi
+            sudo mv -f "$item" "${dest}/${name}"
+            echo -e "${GREEN}- [MOVED FILE] ${name} -> product/${dest#${PRODUCT_DIR}/}/${name}${NC}"
+        fi
+    done
+}
+
+if [[ "$EXT4" == "true" ]]; then
+    echo -e "${YELLOW}- [EXT4] Moving files from mi_ext to product partition...${NC}"
+
+    move_files "${MI_EXT_DIR}/product/overlay"         "${PRODUCT_DIR}/overlay"
+    move_files "${MI_EXT_DIR}/product/etc/sysconfig"   "${PRODUCT_DIR}/etc/sysconfig"
+    move_files "${MI_EXT_DIR}/product/etc/permissions" "${PRODUCT_DIR}/etc/permissions"
+
+    move_apps_skip_empty "${MI_EXT_DIR}/product/app"      "${PRODUCT_DIR}/app"
+    move_apps_skip_empty "${MI_EXT_DIR}/product/priv-app" "${PRODUCT_DIR}/priv-app"
+    move_apps_skip_empty "${MI_EXT_DIR}/product/data-app" "${PRODUCT_DIR}/data-app"
+
+    # Tìm và xóa init.miui.mi_ext.rc
+    INIT_MIUI_EXT="${MI_EXT_DIR}/etc/init/init.miui.mi_ext.rc"
+    if [[ -f "$INIT_MIUI_EXT" ]]; then
+        sudo rm -f "$INIT_MIUI_EXT"
+        echo -e "${GREEN}- Successfully removed $(basename "$INIT_MIUI_EXT")${NC}"
+    else
+        echo -e "${YELLOW}- Warning: $(basename "$INIT_MIUI_EXT") not found, skipping${NC}"
     fi
-done
+else
+    echo -e "${BLUE}- Remaining apps in mi_ext:${NC}"
+    for rel_dir in "${dirs[@]}"; do
+        if [ -d "${MI_EXT_DIR}/${rel_dir}" ]; then
+            echo "--- mi_ext/${rel_dir} ---"
+            ls -alh "${MI_EXT_DIR}/${rel_dir}/" 2>/dev/null || true
+        fi
+    done
+fi
+
 echo -e "${GREEN}- modified mi_ext${NC}"
