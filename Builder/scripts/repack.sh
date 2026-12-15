@@ -69,13 +69,16 @@ repack_dir_to_img() {
     if [[ "$EXT4" == true ]]; then
         local orig_bytes size_bytes blocks inodes
         orig_bytes=$(sudo du -sb "${IMG_DIR}/${part}" | awk '{print $1}')
-        if [ "$orig_bytes" -lt 104857600 ]; then
+        if [ "$orig_bytes" -lt 33554432 ]; then
+            size_bytes=$(( orig_bytes + 16777216 ))
+        elif [ "$orig_bytes" -lt 104857600 ]; then
             size_bytes=$(( orig_bytes * 150 / 100 ))
         elif [ "$orig_bytes" -lt 1073741824 ]; then
             size_bytes=$(( orig_bytes * 115 / 100 ))
         else
             size_bytes=$(( orig_bytes * 110 / 100 ))
         fi
+
         blocks=$(( (size_bytes + 4095) / 4096 ))
         inodes=$(( $(sudo wc -l < "${IMG_DIR}/config/${part}_fs_config") + 256 ))
 
@@ -244,11 +247,16 @@ else
 
     raw_parts=$(grep -E "^[a-zA-Z0-9_]+" "$fstab_file" | awk '{print $1}' | grep -vE '^(overlay|none|tmpfs|zram)' | sort -u)
 
-    for pname in product system system_ext vendor; do
+    for pname in product system system_ext vendor mi_ext; do
         if [ -d "${IMG_DIR}/${pname}" ]; then
             repack_dir_to_img "$pname"
         fi
     done
+
+    if [ -f "${IMG_DIR}/mi_ext.img" ] && ! echo "$raw_parts" | grep -qx "mi_ext"; then
+        raw_parts="${raw_parts}"$'\n'"mi_ext"
+    fi
+
 
     total_size=0
     block_size=4096
