@@ -28,7 +28,7 @@ on:
         type: boolean
         default: false
       dfe:
-        description: 'Disable Force Encryption (DFE)'
+        description: 'Disable Force Encryption (DFE) and Remove AVB'
         type: boolean
         default: false
       remove_avb:
