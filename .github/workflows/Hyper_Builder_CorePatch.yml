@@ -1,5 +1,5 @@
-name: HyperMod_hybrid_Corepatch (dsv)
-run-name: "HyperMod [${{ inputs.region }}] (${{ inputs.ext4 && 'ext4 RW' || 'erofs' }}${{ inputs.dfe && ' + DFE' || '' }}) | ${{ inputs.URL }}"
+name: HyperMod_Fastboot_Corepatch (dsv)
+run-name: "HyperMod [${{ inputs.region }}] (${{ inputs.ext4 && 'ext4 RW' || 'erofs' }}${{ inputs.dfe && ' + DFE' || '' }}${{ inputs.remove_avb && ' + NoAVB' || '' }}) | ${{ inputs.URL }}"
 
 on:
   workflow_dispatch:
@@ -28,7 +28,11 @@ on:
         type: boolean
         default: false
       dfe:
-        description: 'Disable Force Encryption (DFE) -avb remove'
+        description: 'Disable Force Encryption (DFE)'
+        type: boolean
+        default: false
+      remove_avb:
+        description: 'Remove AVB in fstab & skip disable vbmeta (for EROFS/EXT4)'
         type: boolean
         default: false
 
@@ -47,7 +51,7 @@ jobs:
         run: |
           set -e
           URL="${{ github.event.inputs.URL }}"
-          MODE="${{ inputs.ext4 && 'ext4 RW' || 'erofs' }}${{ inputs.dfe && ' + DFE' || '' }}"
+          MODE="${{ inputs.ext4 && 'ext4 RW' || 'erofs' }}${{ inputs.dfe && ' + DFE' || '' }}${{ inputs.remove_avb && ' + NoAVB' || '' }}"
 
           python3 - "$URL" "$MODE" "$GITHUB_OUTPUT" <<'PY'
           import os
@@ -206,7 +210,7 @@ jobs:
 
           echo "version=$version_val" >> "$GITHUB_ENV"
           echo "device=$device_name" >> "$GITHUB_ENV"
-          echo "Device name: $device_name | Version: $version_val | Region: ${{ github.event.inputs.region }} | DFE: ${{ github.event.inputs.dfe }}"
+          echo "Device name: $device_name | Version: $version_val | Region: ${{ github.event.inputs.region }} | DFE: ${{ github.event.inputs.dfe }} | Remove AVB: ${{ github.event.inputs.remove_avb }}"
 
           sudo apt-get update -y
           sudo apt-get install -y software-properties-common
@@ -269,7 +273,7 @@ jobs:
 
       - name: Modify Vendor
         run: |
-          sudo bash "$GITHUB_WORKSPACE/Builder/scripts/vendor.sh" "${{ env.device }}" "$GITHUB_WORKSPACE" "${{ github.event.inputs.ext4 }}" "${{ github.event.inputs.dfe }}"
+          sudo bash "$GITHUB_WORKSPACE/Builder/scripts/vendor.sh" "${{ env.device }}" "$GITHUB_WORKSPACE" "${{ github.event.inputs.ext4 }}" "${{ github.event.inputs.dfe }}" "${{ github.event.inputs.remove_avb }}"
 
       - name: Patch Framework
         run: |
@@ -281,13 +285,14 @@ jobs:
 
       - name: Repack
         run: |
-          sudo bash "$GITHUB_WORKSPACE/Builder/scripts/repack.sh" "${{ env.device }}" "$GITHUB_WORKSPACE" "${{ github.event.inputs.ext4 }}" "${{ github.event.inputs.URL }}" "${{ github.event.inputs.dfe }}"
+          sudo bash "$GITHUB_WORKSPACE/Builder/scripts/repack.sh" "${{ env.device }}" "$GITHUB_WORKSPACE" "${{ github.event.inputs.ext4 }}" "${{ github.event.inputs.URL }}" "${{ github.event.inputs.dfe }}" "${{ github.event.inputs.remove_avb }}"
 
       - name: gofile upload
         run: |
           set -e
-          src_zip="$GITHUB_WORKSPACE/zip/${{ env.device }}_fastboot.zip"
-          dst_zip="$GITHUB_WORKSPACE/zip/${{ env.device }}${{ env.version }}-HyperMod-fastboot.zip"
+          src_zip="$GITHUB_WORKSPACE/zip/${{ env.device }}_hybrid.zip"
+          [ -f "$src_zip" ] || src_zip="$GITHUB_WORKSPACE/zip/${{ env.device }}_fastboot.zip"
+          dst_zip="$GITHUB_WORKSPACE/zip/${{ env.device }}_${{ env.version }}-HyperMod-hybrid.zip"
           if [ ! -f "$src_zip" ]; then
             echo "[ERROR] Không tìm thấy file zip đầu ra: $src_zip"
             ls -la "$GITHUB_WORKSPACE/zip" 2>/dev/null || true
@@ -302,7 +307,7 @@ jobs:
           set -e
           sudo rm -rf "$GITHUB_WORKSPACE/GithubRelease" "$GITHUB_WORKSPACE/boot_pkg"
           mkdir -p "$GITHUB_WORKSPACE/GithubRelease" "$GITHUB_WORKSPACE/boot_pkg"
-          zip_name="${{ env.device }}${{ env.version }}-HyperMod-fastboot.zip"
+          zip_name="${{ env.device }}_${{ env.version }}-HyperMod-hybrid.zip"
           dst_zip="$GITHUB_WORKSPACE/zip/$zip_name"
           boot_zip_name="${{ env.device }}_${{ env.version }}_boot_dtbo_vendor_boot.zip"
           split_note=""
@@ -310,7 +315,7 @@ jobs:
 
           if [ -f "$dst_zip" ]; then
             found_imgs=()
-            for img in boot.img dtbo.img vendor_boot.img; do
+            for img in boot.img init_boot.img dtbo.img vendor_boot.img; do
               if unzip -j -o "$dst_zip" "images/$img" -d "$GITHUB_WORKSPACE/boot_pkg" 2>/dev/null; then
                 found_imgs+=("$img")
               elif [ -f "$GITHUB_WORKSPACE/${{ env.device }}/images/$img" ]; then
@@ -360,11 +365,12 @@ jobs:
             echo "- Super Size: ${{ env.super_size_gb }}"
             echo "- Core Patch: ${{ github.event.inputs.core }}"
             echo "- DFE (Disable Force Encryption): ${{ github.event.inputs.dfe }}"
+            echo "- Remove AVB (fstab): ${{ github.event.inputs.remove_avb }}"
             echo "- Build: $build_mode"
             echo ""
             echo "## Download Link"
             echo ""
-            echo "- Gofile: [Download Fastboot ZIP]($dl_link)"
+            echo "- Gofile: [Download Hybrid ZIP]($dl_link)"
             echo "- Boot / DTBO / Vendor Boot: $boot_note"
             echo "- GitHub Release: $split_note"
           } > new_changelog.md
@@ -379,6 +385,7 @@ jobs:
             echo "| **Build Mode** | \`$build_mode\` |"
             echo "| **Core Patch** | \`${{ github.event.inputs.core }}\` |"
             echo "| **DFE** | \`${{ github.event.inputs.dfe }}\` |"
+            echo "| **Remove AVB (fstab)** | \`${{ github.event.inputs.remove_avb }}\` |"
             echo "| **Super Size** | \`${{ env.super_size_gb }}\` |"
             echo "| **Gofile** | $dl_link |"
           } >> "$GITHUB_STEP_SUMMARY"
