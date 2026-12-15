@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-# - extended with JSON output & multi-device super calculation
+# - extended with metadata device detection, JSON output & super_size.json sync
 
 import argparse
 import json
 import os
+import re
 import sys
 import struct
 import urllib.request
@@ -12,7 +13,7 @@ import zipfile
 import threading
 import time
 from contextlib import contextmanager
-from typing import IO, Generator, Dict, Any, Optional, List
+from typing import IO, Generator, Dict, Any, Optional, List, Tuple
 
 _ALIGN_64M = 64 * 1024 * 1024
 _ALIGN_1M = 1024 * 1024
@@ -35,7 +36,6 @@ class RemoteZipFile:
         self.size = 0
         self.pos = 0
 
-        # Thử HEAD trước
         try:
             req = urllib.request.Request(url, headers=_HEADERS, method="HEAD")
             with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -44,9 +44,10 @@ class RemoteZipFile:
         except (urllib.error.URLError, ValueError):
             self.size = 0
 
-        # Fallback sang GET Range: bytes=0-0 nếu server chặn HEAD hoặc không trả Content-Length
         if self.size <= 0:
-            req = urllib.request.Request(self.url, headers={**_HEADERS, "Range": "bytes=0-0"})
+            req = urllib.request.Request(
+                self.url, headers={**_HEADERS, "Range": "bytes=0-0"}
+            )
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 self.url = resp.geturl()
                 content_range = resp.headers.get("Content-Range", "")
@@ -157,10 +158,8 @@ def _calc_slot_super_size(raw_size: int) -> int:
     gap = next_64m - raw_size
     if gap == 0:
         return raw_size
-    # Chuẩn AOSP/Xiaomi thường đặt group_size = super - 4MiB (hoặc 2..8MiB)
     if gap <= 8 * _ALIGN_1M:
         return next_64m
-    # Máy có super không chia hết cho 64 MiB (một số máy MTK)
     return ((raw_size + _META_RESERVE + _ALIGN_1M - 1) // _ALIGN_1M) * _ALIGN_1M
 
 
@@ -240,13 +239,167 @@ def extract_manifest_info(manifest_bytes: bytes) -> Optional[Dict[str, Any]]:
         "snapshot_enabled": snapshot_enabled,
         "vabc_enabled": vabc_enabled,
         "block_size": block_size,
+        "payload_device_size": device_size,
         "device_size": device_size,
         "groups": parsed_groups,
     }
 
 
+def _normalize_codename(raw: str) -> str:
+    s = raw.strip().split(",")[0].strip()
+    if not s:
+        return ""
+    # Nếu dạng MUNCHEEAGlobal / MUNCHGlobal (từ tên file) -> bỏ hậu tố vùng
+    if any(c.isupper() for c in s):
+        s = re.sub(
+            r"(EEA|IN|RU|ID|TW|TR|JP|KR|LM|MX|ZA|CL|DC|VF|OR|TI|HG|TM)?Global$",
+            "",
+            s,
+        )
+    return re.sub(r"[^a-z0-9_.-]", "", s.lower())
+
+
+def _extract_device_from_zip(zf: zipfile.ZipFile) -> str:
+    meta_path = "META-INF/com/android/metadata"
+    if meta_path not in zf.namelist():
+        return ""
+    try:
+        text = zf.read(meta_path).decode("utf-8", errors="ignore")
+    except Exception:
+        return ""
+
+    props: Dict[str, str] = {}
+    for line in text.splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            props[k.strip()] = v.strip()
+
+    # Ưu tiên pre-device (ví dụ: pre-device=munch)
+    if props.get("pre-device"):
+        dev = _normalize_codename(props["pre-device"])
+        if dev:
+            return dev
+
+    # Fallback sang post-build (Brand/Product/Device:AndroidVer/...)
+    post_build = props.get("post-build", "")
+    if "/" in post_build:
+        left = post_build.split(":", 1)[0]
+        parts = left.split("/")
+        if len(parts) >= 3 and parts[2]:
+            return _normalize_codename(parts[2])
+
+    return ""
+
+
+def _guess_device_from_target(target: str) -> str:
+    fname = os.path.basename(target.split("?", 1)[0])
+    # Dạng miui_MUNCH_OS1.0...zip hoặc miui_MUNCHGlobal_OS1.0...zip
+    m = re.match(r"^miui_([A-Za-z0-9]+)_", fname)
+    if m:
+        return _normalize_codename(m.group(1))
+    # Dạng munch-ota_full-OS2.0...zip
+    m = re.match(r"^([a-z0-9_]+)-ota_", fname, re.IGNORECASE)
+    if m:
+        return _normalize_codename(m.group(1))
+    return ""
+
+
+def parse_payload_file(f: IO[bytes]) -> bytes:
+    if f.read(4) != _PAYLOAD_MAGIC:
+        raise ValueError("Invalid payload.bin: bad magic bytes")
+    version = struct.unpack(">Q", f.read(8))[0]
+    manifest_size = struct.unpack(">Q", f.read(8))[0]
+    if version == 2:
+        f.read(4)
+    return f.read(manifest_size)
+
+
+def _process_url(url: str) -> Tuple[bytes, str]:
+    remote = RemoteZipFile(url)
+    with zipfile.ZipFile(remote) as zf:
+        if "payload.bin" not in zf.namelist():
+            raise ValueError("payload.bin not found in remote zip")
+        device = _extract_device_from_zip(zf)
+        with zf.open("payload.bin") as f:
+            return parse_payload_file(f), device
+
+
+def _process_local(path: str) -> Tuple[bytes, str]:
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"File not found: {path}")
+    if path.endswith(".zip"):
+        with zipfile.ZipFile(path) as zf:
+            if "payload.bin" not in zf.namelist():
+                raise ValueError("payload.bin not found in zip")
+            device = _extract_device_from_zip(zf)
+            with zf.open("payload.bin") as f:
+                return parse_payload_file(f), device
+    with open(path, "rb") as f:
+        return parse_payload_file(f), ""
+
+
+def sync_super_db(
+    db_path: str,
+    device: str,
+    payload_size: int,
+    update_db: bool = False,
+    force_update: bool = False,
+) -> Dict[str, Any]:
+    db: Dict[str, Any] = {}
+    if os.path.exists(db_path):
+        with open(db_path, "r", encoding="utf-8") as f:
+            db = json.load(f)
+
+    result: Dict[str, Any] = {
+        "db_status": "skipped",
+        "db_updated": False,
+        "super_size_source": "payload.bin",
+        "final_device_size": payload_size,
+    }
+
+    if not device:
+        result["db_status"] = "no_device_codename"
+        return result
+
+    existing = db.get(device)
+    if isinstance(existing, dict) and isinstance(existing.get("super_size"), int):
+        db_size = existing["super_size"]
+        if db_size == payload_size:
+            result["db_status"] = "matched"
+            result["super_size_source"] = "super_size.json"
+            result["final_device_size"] = db_size
+        elif force_update and update_db and payload_size > 0:
+            db[device] = {"super_size": payload_size}
+            with open(db_path, "w", encoding="utf-8") as f:
+                json.dump(db, f, indent=2, sort_keys=True)
+                f.write("\n")
+            result["db_status"] = f"overwritten (old={db_size}, new={payload_size})"
+            result["db_updated"] = True
+            result["super_size_source"] = "payload.bin"
+            result["final_device_size"] = payload_size
+        else:
+            result["db_status"] = f"mismatch (json={db_size}, payload={payload_size})"
+            result["super_size_source"] = "super_size.json"
+            result["final_device_size"] = db_size
+    else:
+        if update_db and payload_size > 0:
+            db[device] = {"super_size": payload_size}
+            os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
+            with open(db_path, "w", encoding="utf-8") as f:
+                json.dump(db, f, indent=2, sort_keys=True)
+                f.write("\n")
+            result["db_status"] = "added"
+            result["db_updated"] = True
+        else:
+            result["db_status"] = "not_found"
+
+    return result
+
+
 @contextmanager
-def loading_animation(message: str = "Reading payload.bin", enabled: bool = True) -> Generator:
+def loading_animation(
+    message: str = "Reading payload.bin", enabled: bool = True
+) -> Generator:
     if not enabled or not sys.stdout.isatty():
         yield
         return
@@ -272,15 +425,15 @@ def loading_animation(message: str = "Reading payload.bin", enabled: bool = True
         thread.join()
 
 
-def print_manifest(info: Optional[Dict[str, Any]]) -> None:
-    if not info:
-        print("\nDynamic Partition Metadata Not Found")
-        return
-
+def print_manifest(info: Dict[str, Any]) -> None:
+    print(f"\nDevice:\n> {info.get('device') or 'unknown'}")
     print(f"\nArchitecture:\n> {info['architecture']}")
     print(
-        f"\nSuper Device Size:\n> {info['device_size'] / _GIB:.2f} GiB ({info['device_size']})"
+        f"\nSuper Device Size ({info.get('super_size_source', 'payload.bin')}):\n"
+        f"> {info['device_size'] / _GIB:.2f} GiB ({info['device_size']})"
     )
+    if info.get("db_status"):
+        print(f"\nsuper_size.json status:\n> {info['db_status']}")
     print(f"\nBlock Size:\n> {info['block_size']}")
 
     groups = info.get("groups", [])
@@ -293,76 +446,90 @@ def print_manifest(info: Optional[Dict[str, Any]]) -> None:
             print()
 
 
-def parse_payload_file(f: IO[bytes]) -> bytes:
-    if f.read(4) != _PAYLOAD_MAGIC:
-        raise ValueError("Invalid payload.bin: bad magic bytes")
-    version = struct.unpack(">Q", f.read(8))[0]
-    manifest_size = struct.unpack(">Q", f.read(8))[0]
-    if version == 2:
-        f.read(4)
-    return f.read(manifest_size)
-
-
-def _process_url(url: str) -> bytes:
-    remote = RemoteZipFile(url)
-    with zipfile.ZipFile(remote) as zf:
-        if "payload.bin" not in zf.namelist():
-            raise ValueError("payload.bin not found in remote zip")
-        with zf.open("payload.bin") as f:
-            return parse_payload_file(f)
-
-
-def _process_local(path: str) -> bytes:
-    if not os.path.exists(path):
-        raise FileNotFoundError(f"File not found: {path}")
-    if path.endswith(".zip"):
-        with zipfile.ZipFile(path) as zf:
-            if "payload.bin" not in zf.namelist():
-                raise ValueError("payload.bin not found in zip")
-            with zf.open("payload.bin") as f:
-                return parse_payload_file(f)
-    with open(path, "rb") as f:
-        return parse_payload_file(f)
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Read dynamic partition / super info from payload.bin, OTA zip, or URL"
+        description="Read super info from payload.bin/OTA URL and sync Builder/super_size.json"
     )
-    parser.add_argument("target", help="Path to payload.bin, ota.zip, or HTTP(S) URL")
+    parser.add_argument(
+        "targets",
+        nargs="+",
+        help="One or more paths/URLs to payload.bin or OTA zip",
+    )
+    parser.add_argument("--device", default="", help="Override device codename")
+    parser.add_argument(
+        "--super-db",
+        default="",
+        help="Path to super_size.json to compare/update",
+    )
+    parser.add_argument(
+        "--update-db",
+        action="store_true",
+        help="Insert device into super_size.json if missing",
+    )
+    parser.add_argument(
+        "--force-update",
+        action="store_true",
+        help="Overwrite existing super_size in super_size.json if different",
+    )
     parser.add_argument(
         "--json", action="store_true", help="Print JSON output only to stdout"
     )
     parser.add_argument(
-        "--json-out", metavar="FILE", help="Write JSON output to FILE and print summary"
+        "--json-out",
+        metavar="FILE",
+        help="Write JSON output (last target) to FILE",
     )
     args = parser.parse_args()
 
-    processor = (
-        _process_url
-        if args.target.startswith(("http://", "https://"))
-        else _process_local
-    )
+    results = []
+    for target in args.targets:
+        processor = (
+            _process_url
+            if target.startswith(("http://", "https://"))
+            else _process_local
+        )
+        try:
+            with loading_animation(enabled=not args.json):
+                raw_manifest, meta_device = processor(target)
+                info = extract_manifest_info(raw_manifest)
 
-    try:
-        with loading_animation(enabled=not args.json):
-            raw_manifest = processor(args.target)
-            info = extract_manifest_info(raw_manifest)
+            if not info:
+                raise ValueError("DynamicPartitionMetadata not found in payload.bin")
 
-        if not info:
-            raise ValueError("DynamicPartitionMetadata not found in payload.bin")
+            device = (
+                _normalize_codename(args.device)
+                or meta_device
+                or _guess_device_from_target(target)
+            )
+            info["device"] = device
 
-        if args.json_out:
-            with open(args.json_out, "w", encoding="utf-8") as out_f:
-                json.dump(info, out_f, indent=2)
+            if args.super_db:
+                sync_res = sync_super_db(
+                    db_path=args.super_db,
+                    device=device,
+                    payload_size=info["payload_device_size"],
+                    update_db=args.update_db,
+                    force_update=args.force_update,
+                )
+                info["device_size"] = sync_res["final_device_size"]
+                info["super_size_source"] = sync_res["super_size_source"]
+                info["db_status"] = sync_res["db_status"]
+                info["db_updated"] = sync_res["db_updated"]
 
-        if args.json:
-            print(json.dumps(info, indent=2))
-        else:
-            print_manifest(info)
-    except (OSError, ValueError, RuntimeError, urllib.error.URLError) as e:
-        print(f"Error: {e}", file=sys.stderr)
-        sys.exit(1)
+            results.append(info)
+
+            if args.json_out:
+                with open(args.json_out, "w", encoding="utf-8") as out_f:
+                    json.dump(info, out_f, indent=2)
+
+            if not args.json:
+                print_manifest(info)
+        except (OSError, ValueError, RuntimeError, urllib.error.URLError) as e:
+            print(f"Error processing {target}: {e}", file=sys.stderr)
+            sys.exit(1)
+
+    if args.json:
+        print(json.dumps(results[0] if len(results) == 1 else results, indent=2))
 
 
 if __name__ == "__main__":
