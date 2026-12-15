@@ -1,4 +1,8 @@
+
 {
+  "alioth": {
+    "super_size": 9126805504
+  },
   "amethyst": {
     "super_size": 9126805504
   },
@@ -84,6 +88,9 @@
     "super_size": 11811160064
   },
   "mondrian": {
+    "super_size": 9126805504
+  },
+  "munch": {
     "super_size": 9126805504
   },
   "muyu": {
