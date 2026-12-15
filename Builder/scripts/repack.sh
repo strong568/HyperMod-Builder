@@ -5,6 +5,7 @@ DEVICE="$1"
 WORKSPACE="$2"
 EXT4=${3:-false}
 ROM_URL=${4:-""}
+DFE=${5:-false}
 
 RED='\033[1;31m'
 YELLOW='\033[1;33m'
@@ -13,7 +14,7 @@ GREEN='\033[1;32m'
 NC='\033[0m'
 
 sudo chmod +x "${WORKSPACE}/tools/"*
-echo -e "${YELLOW}- Repacking images${NC}"
+echo -e "${YELLOW}- Repacking images (EXT4: ${EXT4}, DFE: ${DFE})${NC}"
 
 IMG_DIR="${WORKSPACE}/${DEVICE}/images"
 PAYLOAD_JSON="${WORKSPACE}/payload_info.json"
@@ -257,7 +258,6 @@ else
         raw_parts="${raw_parts}"$'\n'"mi_ext"
     fi
 
-
     total_size=0
     block_size=4096
     declare -A part_sizes
@@ -328,12 +328,16 @@ if [ -f "${WORKSPACE}/magisk/new-boot.img" ]; then
     mv -f "${WORKSPACE}/magisk/new-boot.img" "${IMG_DIR}/magisk_boot.img"
 fi
 
-echo -e "${YELLOW}- Patching vbmeta${NC}"
-for vb in vbmeta.img vbmeta_system.img vbmeta_vendor.img; do
-    if [ -f "${IMG_DIR}/${vb}" ]; then
-        sudo "${WORKSPACE}/tools/vbmeta-disable-verification" "${IMG_DIR}/${vb}"
-    fi
-done
+if [[ "$DFE" == true ]]; then
+    echo -e "${YELLOW}- [DFE] Bỏ qua Patching vbmeta (giữ nguyên vbmeta gốc)${NC}"
+else
+    echo -e "${YELLOW}- Patching vbmeta${NC}"
+    for vb in vbmeta.img vbmeta_system.img vbmeta_vendor.img; do
+        if [ -f "${IMG_DIR}/${vb}" ]; then
+            sudo "${WORKSPACE}/tools/vbmeta-disable-verification" "${IMG_DIR}/${vb}"
+        fi
+    done
+fi
 
 mv -f "${WORKSPACE}/compatible_list.txt" "${WORKSPACE}/zip/compatible_list.txt"
 sudo cp -f "${IMG_DIR}"/*.img "${WORKSPACE}/zip/images/"
