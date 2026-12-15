@@ -253,12 +253,12 @@ jobs:
 
       - name: Modify Product
         run: |
-          sudo bash "$GITHUB_WORKSPACE/Builder/scripts/product.sh" "${{ env.device }}" "$GITHUB_WORKSPACE" "${{ github.event.inputs.region }}"
+          sudo bash "$GITHUB_WORKSPACE/Builder/scripts/product.sh" "${{ env.device }}" "$GITHUB_WORKSPACE" "${{ github.event.inputs.region }}" "${{ github.event.inputs.ext4 }}"
 
       - name: Modify mi_ext
         run: |
-          sudo bash "$GITHUB_WORKSPACE/Builder/scripts/mi_ext.sh" "${{ env.device }}" "$GITHUB_WORKSPACE" "${{ github.event.inputs.region }}"
-          
+          sudo bash "$GITHUB_WORKSPACE/Builder/scripts/mi_ext.sh" "${{ env.device }}" "$GITHUB_WORKSPACE" "${{ github.event.inputs.region }}" "${{ github.event.inputs.ext4 }}"
+       
       - name: Modify System_ext
         run: |
           sudo bash "$GITHUB_WORKSPACE/Builder/scripts/system_ext.sh" "${{ env.device }}" "$GITHUB_WORKSPACE" "${{ github.event.inputs.region }}"
