@@ -5,6 +5,7 @@ DEVICE="$1"
 WORKSPACE="$2"
 EXT4=${3:-false}
 DFE=${4:-false}
+REMOVE_AVB=${5:-false}
 
 RED='\033[1;31m'
 YELLOW='\033[1;33m'
@@ -15,7 +16,7 @@ NC='\033[0m'
 IMG_DIR="${WORKSPACE}/${DEVICE}/images"
 BOOT_LOCK_FLAGS="androidboot.flash.locked=1 androidboot.verifiedbootstate=green androidboot.vbmeta.device_state=locked"
 
-echo -e "${YELLOW}- modifying Vendor (EXT4: ${EXT4}, DFE: ${DFE})${NC}"
+echo -e "${YELLOW}- modifying Vendor (EXT4: ${EXT4}, DFE: ${DFE}, REMOVE_AVB: ${REMOVE_AVB})${NC}"
 
 # 1. Xóa bloatware trong vendor
 unwanted_files=("voicecommand" "IFAAService" "MipayService" "SoterService" "TimeService")
@@ -103,7 +104,7 @@ patch_fstab_avb_dfe() {
 
   echo "Processing: ${label}"
 
-  # Nếu bật DFE: chuyển đổi fileencryption thành fileencryptable
+  # Chỉ chuyển fileencryption -> fileencryptable khi bật DFE=true
   if [[ "$DFE" == true ]] && grep -q 'fileencryption' "$fstab"; then
     sudo sed -i 's/fileencryption/fileencryptable/g' "$fstab"
     echo " -> [DFE] Replaced 'fileencryption' with 'fileencryptable'"
@@ -135,12 +136,10 @@ patch_vendor_boot_header() {
 
   echo -e "${BLUE}>>> Patching vendor_boot header: ${header_file}${NC}"
 
-  # 1. Dọn dẹp cờ cũ nếu đã từng patch trước đó
   sudo sed -i -E 's/androidboot\.flash\.locked=[^ ]* *//g' "$header_file"
   sudo sed -i -E 's/androidboot\.verifiedbootstate=[^ ]* *//g' "$header_file"
   sudo sed -i -E 's/androidboot\.vbmeta\.device_state=[^ ]* *//g' "$header_file"
 
-  # 2. Chèn cờ LOCKED/GREEN trước bootconfig (nếu có) hoặc ngay sau cmdline=
   if grep -q "^cmdline=.*bootconfig" "$header_file"; then
     sudo sed -i -E "/^cmdline=/ s/bootconfig/${BOOT_LOCK_FLAGS} bootconfig/" "$header_file"
   elif grep -q "^cmdline=." "$header_file"; then
@@ -151,7 +150,6 @@ patch_vendor_boot_header() {
     echo "cmdline=${BOOT_LOCK_FLAGS}" | sudo tee -a "$header_file" >/dev/null
   fi
 
-  # 3. Dọn dẹp dòng trống thừa
   sudo sed -i '/^[[:space:]]*$/d' "$header_file"
   sudo chmod 644 "$header_file"
 
@@ -175,7 +173,6 @@ get_magiskboot() {
     return 0
   fi
 
-  # Lấy tag bản Magisk mới nhất qua redirect (tránh rate-limit GitHub API)
   local latest_tag apk_url=""
   latest_tag=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/topjohnwu/Magisk/releases/latest 2>/dev/null | awk -F'/tag/' '{print $2}' || true)
   if [ -n "$latest_tag" ]; then
@@ -200,98 +197,97 @@ get_magiskboot() {
   return 1
 }
 
-# 4. PHẦN 1 & 2: Gỡ AVB (+ DFE nếu bật) trên fstab & Patch cmdline vendor_boot sang LOCKED/GREEN
-echo -e "${YELLOW}>>> [1/2] Processing FSTAB files (AVB strip | DFE=${DFE})...${NC}"
-FOUND_FSTAB=false
+# 4. Chỉ gỡ AVB trong fstab & patch vendor_boot khi chọn DFE=true hoặc REMOVE_AVB=true
+if [[ "$DFE" == true || "$REMOVE_AVB" == true ]]; then
+  echo -e "${YELLOW}>>> [1/2] Processing FSTAB files (AVB strip | DFE=${DFE} | REMOVE_AVB=${REMOVE_AVB})...${NC}"
+  FOUND_FSTAB=false
 
-TARGET_DIRS=(
-  "${IMG_DIR}/vendor/etc"
-  "${IMG_DIR}/vendor_boot/ramdisk/first_stage_ramdisk"
-  "${IMG_DIR}/vendor_boot/ramdisk/first_stage_ramdisk/system/etc"
-)
+  TARGET_DIRS=(
+    "${IMG_DIR}/vendor/etc"
+    "${IMG_DIR}/vendor_boot/ramdisk/first_stage_ramdisk"
+    "${IMG_DIR}/vendor_boot/ramdisk/first_stage_ramdisk/system/etc"
+  )
 
-for dir in "${TARGET_DIRS[@]}"; do
-  if [ -d "$dir" ]; then
-    for fstab in "$dir"/fstab.*; do
-      [ -f "$fstab" ] || continue
-      [[ "$(basename "$fstab")" == "fstab.enableswap" ]] && continue
-      FOUND_FSTAB=true
-      patch_fstab_avb_dfe "$fstab" "$(basename "$dir")/$(basename "$fstab")"
-    done
-  fi
-done
-
-echo -e "${YELLOW}>>> [2/2] Processing vendor_boot (Ramdisk FSTAB + Header LOCKED/GREEN)...${NC}"
-
-if [ -d "${IMG_DIR}/vendor_boot" ] && [ -f "${IMG_DIR}/vendor_boot/header" ]; then
-  # Trường hợp vendor_boot đã được giải nén sẵn thành thư mục
-  patch_vendor_boot_header "${IMG_DIR}/vendor_boot/header"
-elif [ -f "${IMG_DIR}/vendor_boot.img" ]; then
-  # Trường hợp vendor_boot đang ở dạng ảnh .img -> tự unpack bằng magiskboot -h để lấy cả header và ramdisk
-  if MAGISKBOOT=$(get_magiskboot); then
-    echo -e "${BLUE}- Unpacking vendor_boot.img using $(basename "$MAGISKBOOT")...${NC}"
-    VB_WORK="/tmp/patch_vendor_boot"
-    sudo rm -rf "$VB_WORK"
-    mkdir -p "$VB_WORK"
-
-    if (cd "$VB_WORK" && sudo "$MAGISKBOOT" unpack -h "${IMG_DIR}/vendor_boot.img" >/dev/null 2>&1); then
-      vb_modified=false
-
-      # 4.1. Patch fstab.* bên trong tất cả ramdisk .cpio (hỗ trợ cả vendor_boot v3 & v4)
-      while IFS= read -r -d '' cpio_file; do
-        mapfile -t fstab_entries < <(
-          cpio -t < "$cpio_file" 2>/dev/null \
-            | sed 's|^\./||; s|^/||' \
-            | grep -E '(^|/)fstab\.[^/]+$' \
-            | grep -vE '(^|/)fstab\.enableswap$' || true
-        )
-        for entry in "${fstab_entries[@]}"; do
-          [ -n "$entry" ] || continue
-          tmp_fstab="${VB_WORK}/tmp_fstab"
-          rm -f "$tmp_fstab"
-          if sudo "$MAGISKBOOT" cpio "$cpio_file" "extract ${entry} ${tmp_fstab}" >/dev/null 2>&1 && [ -f "$tmp_fstab" ]; then
-            FOUND_FSTAB=true
-            vb_modified=true
-            patch_fstab_avb_dfe "$tmp_fstab" "vendor_boot:$(basename "$cpio_file"):${entry}"
-            sudo "$MAGISKBOOT" cpio "$cpio_file" "add 0644 ${entry} ${tmp_fstab}" >/dev/null 2>&1
-          fi
-        done
-      done < <(find "$VB_WORK" -type f -name "*.cpio" -print0)
-
-      # 4.2. Patch cmdline trong header của vendor_boot
-      if [ -f "${VB_WORK}/header" ]; then
-        patch_vendor_boot_header "${VB_WORK}/header"
-        vb_modified=true
-      else
-        echo -e "${YELLOW}[WARN] Không tìm thấy file header sau khi unpack vendor_boot.img!${NC}"
-      fi
-
-      # 4.3. Repack lại vendor_boot.img
-      if [ "$vb_modified" == true ]; then
-        if (cd "$VB_WORK" && sudo "$MAGISKBOOT" repack "${IMG_DIR}/vendor_boot.img" "${VB_WORK}/new_vendor_boot.img" >/dev/null 2>&1) && [ -s "${VB_WORK}/new_vendor_boot.img" ]; then
-          sudo mv -f "${VB_WORK}/new_vendor_boot.img" "${IMG_DIR}/vendor_boot.img"
-          echo -e "${GREEN}- Repacked vendor_boot.img successfully${NC}"
-        else
-          echo -e "${RED}[ERROR] Không thể repack vendor_boot.img!${NC}"
-          sudo rm -rf "$VB_WORK"
-          exit 1
-        fi
-      fi
-    else
-      echo -e "${YELLOW}[WARN] Không thể unpack vendor_boot.img, giữ nguyên ảnh gốc${NC}"
+  for dir in "${TARGET_DIRS[@]}"; do
+    if [ -d "$dir" ]; then
+      for fstab in "$dir"/fstab.*; do
+        [ -f "$fstab" ] || continue
+        [[ "$(basename "$fstab")" == "fstab.enableswap" ]] && continue
+        FOUND_FSTAB=true
+        patch_fstab_avb_dfe "$fstab" "$(basename "$dir")/$(basename "$fstab")"
+      done
     fi
-    sudo rm -rf "$VB_WORK"
+  done
+
+  echo -e "${YELLOW}>>> [2/2] Processing vendor_boot (Ramdisk FSTAB + Header LOCKED/GREEN)...${NC}"
+
+  if [ -d "${IMG_DIR}/vendor_boot" ] && [ -f "${IMG_DIR}/vendor_boot/header" ]; then
+    patch_vendor_boot_header "${IMG_DIR}/vendor_boot/header"
+  elif [ -f "${IMG_DIR}/vendor_boot.img" ]; then
+    if MAGISKBOOT=$(get_magiskboot); then
+      echo -e "${BLUE}- Unpacking vendor_boot.img using $(basename "$MAGISKBOOT")...${NC}"
+      VB_WORK="/tmp/patch_vendor_boot"
+      sudo rm -rf "$VB_WORK"
+      mkdir -p "$VB_WORK"
+
+      if (cd "$VB_WORK" && sudo "$MAGISKBOOT" unpack -h "${IMG_DIR}/vendor_boot.img" >/dev/null 2>&1); then
+        vb_modified=false
+
+        while IFS= read -r -d '' cpio_file; do
+          mapfile -t fstab_entries < <(
+            cpio -t < "$cpio_file" 2>/dev/null \
+              | sed 's|^\./||; s|^/||' \
+              | grep -E '(^|/)fstab\.[^/]+$' \
+              | grep -vE '(^|/)fstab\.enableswap$' || true
+          )
+          for entry in "${fstab_entries[@]}"; do
+            [ -n "$entry" ] || continue
+            tmp_fstab="${VB_WORK}/tmp_fstab"
+            rm -f "$tmp_fstab"
+            if sudo "$MAGISKBOOT" cpio "$cpio_file" "extract ${entry} ${tmp_fstab}" >/dev/null 2>&1 && [ -f "$tmp_fstab" ]; then
+              FOUND_FSTAB=true
+              vb_modified=true
+              patch_fstab_avb_dfe "$tmp_fstab" "vendor_boot:$(basename "$cpio_file"):${entry}"
+              sudo "$MAGISKBOOT" cpio "$cpio_file" "add 0644 ${entry} ${tmp_fstab}" >/dev/null 2>&1
+            fi
+          done
+        done < <(find "$VB_WORK" -type f -name "*.cpio" -print0)
+
+        if [ -f "${VB_WORK}/header" ]; then
+          patch_vendor_boot_header "${VB_WORK}/header"
+          vb_modified=true
+        else
+          echo -e "${YELLOW}[WARN] Không tìm thấy file header sau khi unpack vendor_boot.img!${NC}"
+        fi
+
+        if [ "$vb_modified" == true ]; then
+          if (cd "$VB_WORK" && sudo "$MAGISKBOOT" repack "${IMG_DIR}/vendor_boot.img" "${VB_WORK}/new_vendor_boot.img" >/dev/null 2>&1) && [ -s "${VB_WORK}/new_vendor_boot.img" ]; then
+            sudo mv -f "${VB_WORK}/new_vendor_boot.img" "${IMG_DIR}/vendor_boot.img"
+            echo -e "${GREEN}- Repacked vendor_boot.img successfully${NC}"
+          else
+            echo -e "${RED}[ERROR] Không thể repack vendor_boot.img!${NC}"
+            sudo rm -rf "$VB_WORK"
+            exit 1
+          fi
+        fi
+      else
+        echo -e "${YELLOW}[WARN] Không thể unpack vendor_boot.img, giữ nguyên ảnh gốc${NC}"
+      fi
+      sudo rm -rf "$VB_WORK"
+    else
+      echo -e "${YELLOW}[WARN] Không tải được magiskboot, bỏ qua patch vendor_boot.img${NC}"
+    fi
   else
-    echo -e "${YELLOW}[WARN] Không tải được magiskboot, bỏ qua patch vendor_boot.img${NC}"
+    echo -e "${YELLOW}[WARN] Không tìm thấy vendor_boot.img cho thiết bị này, bỏ qua patch vendor_boot.${NC}"
+  fi
+
+  if [ "$FOUND_FSTAB" = false ]; then
+    echo -e "${YELLOW}Warning: No fstab.* files found in specified directories${NC}"
+  else
+    echo -e "${GREEN}- Hoàn tất: Đã gỡ sạch AVB khỏi fstab.${NC}"
   fi
 else
-  echo -e "${YELLOW}[WARN] Không tìm thấy vendor_boot.img cho thiết bị này, bỏ qua patch vendor_boot.${NC}"
-fi
-
-if [ "$FOUND_FSTAB" = false ]; then
-  echo -e "${YELLOW}Warning: No fstab.* files found in specified directories${NC}"
-else
-  echo -e "${GREEN}- Hoàn tất: Đã gỡ sạch AVB khỏi fstab.${NC}"
+  echo -e "${BLUE}- Giữ nguyên AVB trong fstab và vendor_boot.img (sẽ patch vbmeta ở bước Repack).${NC}"
 fi
 
 echo -e "${BLUE}- modified vendor${NC}"

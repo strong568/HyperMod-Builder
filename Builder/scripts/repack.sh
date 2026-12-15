@@ -6,6 +6,7 @@ WORKSPACE="$2"
 EXT4=${3:-false}
 ROM_URL=${4:-""}
 DFE=${5:-false}
+REMOVE_AVB=${6:-false}
 
 RED='\033[1;31m'
 YELLOW='\033[1;33m'
@@ -14,7 +15,7 @@ GREEN='\033[1;32m'
 NC='\033[0m'
 
 sudo chmod +x "${WORKSPACE}/tools/"*
-echo -e "${YELLOW}- Repacking images (EXT4: ${EXT4}, DFE: ${DFE})${NC}"
+echo -e "${YELLOW}- Repacking images (EXT4: ${EXT4}, DFE: ${DFE}, REMOVE_AVB: ${REMOVE_AVB})${NC}"
 
 IMG_DIR="${WORKSPACE}/${DEVICE}/images"
 PAYLOAD_JSON="${WORKSPACE}/payload_info.json"
@@ -424,8 +425,8 @@ if [ -f "${WORKSPACE}/magisk/new-boot.img" ]; then
     mv -f "${WORKSPACE}/magisk/new-boot.img" "${IMG_DIR}/magisk_boot.img"
 fi
 
-if [[ "$DFE" == true ]]; then
-    echo -e "${YELLOW}- [DFE] Bỏ qua Patching vbmeta (giữ nguyên vbmeta gốc)${NC}"
+if [[ "$DFE" == true || "$REMOVE_AVB" == true ]]; then
+    echo -e "${YELLOW}- [DFE=${DFE} | REMOVE_AVB=${REMOVE_AVB}] Bỏ qua Patching vbmeta (giữ nguyên vbmeta gốc)${NC}"
 else
     echo -e "${YELLOW}- Patching vbmeta${NC}"
     for vb in vbmeta.img vbmeta_system.img vbmeta_vendor.img; do
@@ -535,10 +536,10 @@ PY
 sudo chmod 644 "${WORKSPACE}/zip/config.txt"
 [ -f "${WORKSPACE}/zip/installer.sh" ] && sudo chmod 755 "${WORKSPACE}/zip/installer.sh"
 
-rm -f "${WORKSPACE}/${DEVICE}_fastboot.zip" "${WORKSPACE}/zip/${DEVICE}_fastboot.zip"
+rm -f "${WORKSPACE}/${DEVICE}_hybrid.zip" "${WORKSPACE}/zip/${DEVICE}_hybrid.zip"
 cd "${WORKSPACE}/zip"
 echo -e "${YELLOW}- Zipping Hybrid (Fastboot + TWRP) files${NC}"
-7z a -tzip -mx=1 "${WORKSPACE}/${DEVICE}_fastboot.zip" ./*
-mv -f "${WORKSPACE}/${DEVICE}_fastboot.zip" "${WORKSPACE}/zip/${DEVICE}_fastboot.zip"
-ls -lh "${WORKSPACE}/zip/${DEVICE}_fastboot.zip"
-echo -e "${GREEN}- ${DEVICE}_fastboot.zip (Hybrid) created successfully${NC}"
+7z a -tzip -mx=1 "${WORKSPACE}/${DEVICE}_hybrid.zip" ./*
+mv -f "${WORKSPACE}/${DEVICE}_hybrid.zip" "${WORKSPACE}/zip/${DEVICE}_hybrid.zip"
+ls -lh "${WORKSPACE}/zip/${DEVICE}_hybrid.zip"
+echo -e "${GREEN}- ${DEVICE}_hybrid.zip created successfully${NC}"
