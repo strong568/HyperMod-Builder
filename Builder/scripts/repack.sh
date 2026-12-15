@@ -316,13 +316,111 @@ for pname in "${super_partition[@]}"; do
     sudo rm -f "${IMG_DIR}/${pname}.img"
 done
 
-echo -e "${YELLOW}- Downloading and preparing ${DEVICE} fastboot working directory${NC}"
+echo -e "${YELLOW}- Downloading and preparing ${DEVICE} Hybrid (Fastboot + TWRP) working directory${NC}"
+sudo rm -rf "${WORKSPACE}/zip"
 mkdir -p "${WORKSPACE}/zip/images"
 
+# 1. Tải và giải nén Fastboot Flasher
 LATEST_RELEASE_URL=$(curl -s https://api.github.com/repos/Jefino9488/Fastboot-Flasher/releases/latest | grep "browser_download_url.*zip" | cut -d '"' -f 4)
 aria2c -x16 -j"$(nproc)" -U "Mozilla/5.0" -o "fastboot_flasher_latest.zip" "${LATEST_RELEASE_URL}"
 unzip -q -o "fastboot_flasher_latest.zip" -d "${WORKSPACE}/zip"
 rm -f "fastboot_flasher_latest.zip"
+
+# 2. Tích hợp TWRP Flasher (Hybrid) & đồng bộ danh sách mã máy vào compatible_list.txt + updater-script
+TWRP_FLASHER_ZIP="${WORKSPACE}/tools/twrp-flasher_v1.5_images.zip"
+if [ -f "$TWRP_FLASHER_ZIP" ]; then
+    echo -e "${BLUE}- Extracting TWRP flasher: ${TWRP_FLASHER_ZIP}${NC}"
+    unzip -q -o "$TWRP_FLASHER_ZIP" -d "${WORKSPACE}/zip"
+
+    UPDATE_BIN="${WORKSPACE}/zip/META-INF/com/google/android/update-binary"
+    UPDATER_SCRIPT="${WORKSPACE}/zip/META-INF/com/google/android/updater-script"
+
+    [ -f "$UPDATE_BIN" ] && sudo chmod 755 "$UPDATE_BIN"
+
+    if [ -f "$UPDATER_SCRIPT" ]; then
+        echo -e "${YELLOW}- Updating compatible devices for '${DEVICE}' in updater-script & compatible_list.txt${NC}"
+        sudo python3 - "$UPDATER_SCRIPT" "${WORKSPACE}/compatible_list.txt" "$DEVICE" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+script_path = Path(sys.argv[1])
+compat_path = Path(sys.argv[2])
+main_device = sys.argv[3].strip().lower()
+
+# Nhóm biến thể cùng phần cứng (bổ sung thêm dòng mới nếu cần)
+VARIANT_GROUPS = [
+    ("munch", "munchin"),
+    ("alioth", "aliothin"),
+    ("marble", "marblein"),
+    ("mondrian", "mondrianin"),
+    ("garnet", "garnetin"),
+    ("peridot", "peridotin"),
+    ("ruby", "rubypro", "rubyplus"),
+    ("sweet", "sweetin"),
+    ("vayu", "bhima"),
+    ("apollo", "apollopro"),
+]
+
+devices = []
+
+def add_dev(name: str) -> None:
+    d = name.strip().lower()
+    if d and d not in devices:
+        devices.append(d)
+
+# 1. Lấy mã máy chính
+add_dev(main_device)
+
+# 2. Lấy thêm từ compatible_list.txt (sinh từ product/etc/device_features/*.xml)
+if compat_path.exists():
+    for line in compat_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        add_dev(line)
+
+# 3. Tự động mở rộng các biến thể cùng phần cứng (vd: munch -> munch, munchin)
+for group in VARIANT_GROUPS:
+    if any(d in group for d in list(devices)):
+        for member in group:
+            add_dev(member)
+
+# Đồng bộ lại compatible_list.txt cho Fastboot-Flasher (installer.bat / installer.sh)
+compat_path.write_text("\n".join(devices) + "\n", encoding="utf-8", newline="\n")
+
+# Sinh dòng kiểm tra Edify trong updater-script
+checks = " || ".join(f'getprop("ro.product.device") == "{d}"' for d in devices)
+abort_msg = ", ".join(devices)
+new_check_line = f'{checks} || abort("Compatible devices: {abort_msg}");'
+
+raw = script_path.read_text(encoding="utf-8", errors="ignore").replace("\r\n", "\n")
+pattern = re.compile(r'^.*getprop\(\s*"ro\.product\.device"\s*\).*abort\(.*$', re.MULTILINE)
+
+if pattern.search(raw):
+    updated = pattern.sub(lambda _: new_check_line, raw, count=1)
+else:
+    # Fallback nếu sau này đổi mẫu updater-script
+    updated = raw.replace("DEVICE1", devices[0])
+    if len(devices) > 1:
+        updated = updated.replace("DEVICE2", devices[1])
+
+if updated and not updated.endswith("\n"):
+    updated += "\n"
+
+script_path.write_text(updated, encoding="utf-8", newline="\n")
+
+print("=== compatible_list.txt ===")
+print("\n".join(devices))
+print("=== Updated updater-script ===")
+print(updated.rstrip("\n"))
+PY
+        sudo chmod 644 "$UPDATER_SCRIPT"
+    else
+        echo -e "${RED}[WARN] Không tìm thấy META-INF/com/google/android/updater-script sau khi giải nén!${NC}"
+    fi
+else
+    echo -e "${RED}[ERROR] Không tìm thấy ${TWRP_FLASHER_ZIP}!${NC}"
+    exit 1
+fi
+
 
 if [ -f "${WORKSPACE}/magisk/new-boot.img" ]; then
     mv -f "${WORKSPACE}/magisk/new-boot.img" "${IMG_DIR}/magisk_boot.img"
@@ -343,8 +441,10 @@ mv -f "${WORKSPACE}/compatible_list.txt" "${WORKSPACE}/zip/compatible_list.txt"
 sudo cp -f "${IMG_DIR}"/*.img "${WORKSPACE}/zip/images/"
 ls -lh "${WORKSPACE}/zip/images/"
 
+rm -f "${WORKSPACE}/${DEVICE}_fastboot.zip" "${WORKSPACE}/zip/${DEVICE}_fastboot.zip"
 cd "${WORKSPACE}/zip"
-echo -e "${YELLOW}- Zipping fastboot files${NC}"
-7z a -tzip -mx=1 "${WORKSPACE}/zip/${DEVICE}_fastboot.zip" ./*
+echo -e "${YELLOW}- Zipping Hybrid (Fastboot + TWRP) files${NC}"
+7z a -tzip -mx=1 "${WORKSPACE}/${DEVICE}_fastboot.zip" ./*
+mv -f "${WORKSPACE}/${DEVICE}_fastboot.zip" "${WORKSPACE}/zip/${DEVICE}_fastboot.zip"
 ls -lh "${WORKSPACE}/zip/${DEVICE}_fastboot.zip"
-echo -e "${GREEN}- ${DEVICE}_fastboot.zip created successfully${NC}"
+echo -e "${GREEN}- ${DEVICE}_fastboot.zip (Hybrid) created successfully${NC}"
